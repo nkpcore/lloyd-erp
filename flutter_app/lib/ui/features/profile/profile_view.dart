@@ -323,26 +323,32 @@ class _ProfileViewState extends ConsumerState<ProfileView> with SingleTickerProv
                                     child: Column(
                                       crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
-                                        Text(
-                                          displayName.isNotEmpty ? displayName : '--',
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                                                color: tokens.ink,
-                                                letterSpacing: -0.5,
-                                              ),
-                                        ),
-                                        if (headlineSub.isNotEmpty) ...[
-                                          const SizedBox(height: 3),
+                                        if (displayName.isEmpty && _isRefreshingProfile) ...[
+                                          const SkeletonBlock(height: 22, width: 148, radius: 8),
+                                          const SizedBox(height: 6),
+                                          const SkeletonBlock(height: 14, width: 112, radius: 6),
+                                        ] else ...[
                                           Text(
-                                            headlineSub,
-                                            maxLines: 1,
+                                            displayName.isNotEmpty ? displayName : '--',
+                                            maxLines: 2,
                                             overflow: TextOverflow.ellipsis,
-                                            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                                  color: tokens.inkMuted,
-                                                  fontFeatures: const [FontFeature.tabularFigures()],
+                                            style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                                                  color: tokens.ink,
+                                                  letterSpacing: -0.5,
                                                 ),
                                           ),
+                                          if (headlineSub.isNotEmpty) ...[
+                                            const SizedBox(height: 3),
+                                            Text(
+                                              headlineSub,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                                    color: tokens.inkMuted,
+                                                    fontFeatures: const [FontFeature.tabularFigures()],
+                                                  ),
+                                            ),
+                                          ],
                                         ],
                                       ],
                                     ),

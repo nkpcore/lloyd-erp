@@ -207,6 +207,7 @@ class _DashboardViewState extends ConsumerState<DashboardView> {
   Widget build(BuildContext context) {
     final overall = ref.watch(dashboardViewModelProvider.select((s) => s.overall));
     final isLoading = ref.watch(dashboardViewModelProvider.select((s) => s.isLoading));
+    final isRefreshing = ref.watch(dashboardViewModelProvider.select((s) => s.isRefreshing));
     final errorMessage = ref.watch(dashboardViewModelProvider.select((s) => s.errorMessage));
     final sessionName = ref.watch(appSessionProvider.select((s) => s.studentName));
     final showOnboarding = ref.watch(appSessionProvider.select((s) => s.showOnboarding));
@@ -269,7 +270,8 @@ class _DashboardViewState extends ConsumerState<DashboardView> {
       if (overall.rollNumber.isNotEmpty) 'Roll ${overall.rollNumber}',
     ].join(' · ');
 
-    final showInitialSkeleton = isLoading && overall.totalClasses == 0 && overall.subjects.isEmpty;
+    final showInitialSkeleton =
+        (isLoading || isRefreshing) && overall.totalClasses == 0 && overall.subjects.isEmpty;
     final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
 
     void openSubject(SubjectAttendance s) {
@@ -440,6 +442,17 @@ class _DashboardViewState extends ConsumerState<DashboardView> {
                     ),
                   ],
                 ),
+                if (isRefreshing && !showInitialSkeleton) ...[
+                  const SizedBox(height: 10),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(999),
+                    child: LinearProgressIndicator(
+                      minHeight: 2.5,
+                      color: Theme.of(context).colorScheme.primary,
+                      backgroundColor: tokens.hairline,
+                    ),
+                  ),
+                ],
                 if (errorMessage != null) ...[
                   const SizedBox(height: 14),
                   OfflineNoticeBanner(
@@ -1584,13 +1597,25 @@ class _SubjectGridTile extends StatelessWidget {
   }
 }
 
-class _EmptySubjects extends StatelessWidget {
+class _EmptySubjects extends ConsumerWidget {
   const _EmptySubjects({required this.hasFilter, this.onReset});
   final bool hasFilter;
   final VoidCallback? onReset;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final isRefreshing = ref.watch(dashboardViewModelProvider.select((s) => s.isRefreshing));
+    if (!hasFilter && isRefreshing) {
+      return const Column(
+        children: [
+          SkeletonBlock(height: 76, radius: 18),
+          SizedBox(height: 10),
+          SkeletonBlock(height: 76, radius: 18),
+          SizedBox(height: 10),
+          SkeletonBlock(height: 76, radius: 18),
+        ],
+      );
+    }
     return EmptyStateCard(
       icon: Icons.auto_stories_outlined,
       title: hasFilter ? 'No matching subjects' : 'No subjects yet',
@@ -1642,6 +1667,8 @@ class _EditorialSkeleton extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 24),
+        const SkeletonBlock(height: 76, radius: 18),
+        const SizedBox(height: 10),
         const SkeletonBlock(height: 76, radius: 18),
         const SizedBox(height: 10),
         const SkeletonBlock(height: 76, radius: 18),

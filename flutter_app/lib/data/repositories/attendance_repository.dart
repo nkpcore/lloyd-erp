@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import '../../domain/models/attendance_models.dart';
@@ -40,15 +41,24 @@ class AttendanceRepository {
   final WidgetSyncService _widgetSync;
 
   Future<OverallAttendance> loadCachedOverall() async {
-    final months = await _db.getMonthlyStats();
-    final logs = await _db.getAllLogs();
-    final profileJson = await _db.getMeta('user_profile_json');
-    final profile = _decodeProfile(profileJson);
-    final studentId = await _vault.getVerifiedStudentId();
-    final section = (await _db.getMeta('selected_section')) ?? profile.section;
-    final lastUpdated = int.tryParse((await _db.getMeta('last_sync_ms')) ?? '') ?? 0;
-    final complete = (await _db.getMeta('history_complete')) != 'false';
-    final totalServer = int.tryParse((await _db.getMeta('history_total_server')) ?? '');
+    final results = await Future.wait<Object?>([
+      _db.getMonthlyStats(),
+      _db.getAllLogs(),
+      _db.getMeta('user_profile_json'),
+      _vault.getVerifiedStudentId(),
+      _db.getMeta('selected_section'),
+      _db.getMeta('last_sync_ms'),
+      _db.getMeta('history_complete'),
+      _db.getMeta('history_total_server'),
+    ]);
+    final months = results[0]! as List<MonthlySummary>;
+    final logs = results[1]! as List<AttendanceRecord>;
+    final profile = _decodeProfile(results[2] as String?);
+    final studentId = results[3]! as int;
+    final section = (results[4] as String?) ?? profile.section;
+    final lastUpdated = int.tryParse((results[5] as String?) ?? '') ?? 0;
+    final complete = (results[6] as String?) != 'false';
+    final totalServer = int.tryParse((results[7] as String?) ?? '');
 
     return _buildOverall(
       months: months,
@@ -64,8 +74,12 @@ class AttendanceRepository {
   }
 
   Future<ReconciliationReport> computeCachedReconciliation() async {
-    final months = await _db.getMonthlyStats();
-    final logs = await _db.getAllLogs();
+    final results = await Future.wait<Object?>([
+      _db.getMonthlyStats(),
+      _db.getAllLogs(),
+    ]);
+    final months = results[0]! as List<MonthlySummary>;
+    final logs = results[1]! as List<AttendanceRecord>;
     final monthlyPresent = months.fold<int>(0, (sum, m) => sum + m.present);
     final monthlyTotal = months.fold<int>(0, (sum, m) => sum + m.total);
     return AttendanceReconciler.reconcile(
@@ -99,17 +113,38 @@ class AttendanceRepository {
     return _decodeProfile(raw);
   }
 
-  Future<AttendanceSyncResult> syncAll({bool triggerNotifications = true}) async {
-    final etag = await _db.getMeta('monthly_etag');
-    final lastModified = await _db.getMeta('monthly_last_modified');
+  Future<AttendanceSyncResult> syncAll({
+    bool triggerNotifications = true,
+    bool deferSecondaryWork = false,
+    void Function(OverallAttendance overall, ReconciliationReport? reconciliation)? onProgress,
+  }) async {
+    final prep = await Future.wait<Object?>([
+      _db.getMeta('monthly_etag'),
+      _db.getMeta('monthly_last_modified'),
+      _vault.getVerifiedStudentId(),
+      loadCachedProfile(),
+      _db.getMeta('selected_section'),
+    ]);
+    final etag = prep[0] as String?;
+    final lastModified = prep[1] as String?;
+    var studentId = prep[2]! as int;
+    var profile = prep[3]! as UserProfileInfo;
+    var section = (prep[4] as String?) ?? profile.section;
 
+    // Launch all independent ERP requests concurrently instead of sequentially.
     final monthlyFuture = _api.fetchMonthlyAttendance(etag: etag, lastModified: lastModified);
     final weeklyFuture = _api.fetchWeeklyAttendance().catchError((_) => <WeeklyPeriod>[]);
+    final profileFuture = _api
+        .fetchProfile()
+        .then<UserProfileInfo?>((p) => p)
+        .catchError((_) => null);
+    Future<AttendanceLogsFetchResult>? logsFuture =
+        studentId > 0 ? _api.fetchStudentAttendanceLogs(studentId: studentId) : null;
 
     final monthlyResult = await monthlyFuture;
-    if (monthlyResult.etag != null) await _db.setMeta('monthly_etag', monthlyResult.etag!);
+    if (monthlyResult.etag != null) unawaited(_db.setMeta('monthly_etag', monthlyResult.etag!));
     if (monthlyResult.lastModified != null) {
-      await _db.setMeta('monthly_last_modified', monthlyResult.lastModified!);
+      unawaited(_db.setMeta('monthly_last_modified', monthlyResult.lastModified!));
     }
 
     final months = monthlyResult.notModified ? await _db.getMonthlyStats() : monthlyResult.months;
@@ -117,56 +152,59 @@ class AttendanceRepository {
       await _db.replaceMonthlyStats(months);
     }
 
-    var studentId = await _vault.getVerifiedStudentId();
     if (studentId <= 0 && (monthlyResult.studentId ?? 0) > 0) {
       studentId = monthlyResult.studentId!;
       await _vault.setVerifiedStudentId(studentId);
     }
-
-    final weekly = await weeklyFuture;
-    if (weekly.isNotEmpty) {
-      await _db.replaceWeeklyPeriods(weekly);
-    }
-
-    UserProfileInfo profile = await loadCachedProfile();
     if ((monthlyResult.photoUrl ?? '').isNotEmpty && profile.photoUrl.isEmpty) {
       profile = profile.mergeFallback(UserProfileInfo(photoUrl: monthlyResult.photoUrl!));
     }
-    try {
-      final fetched = await _api.fetchProfile();
-      profile = fetched.mergeFallback(profile);
-      await _db.setMeta('user_profile_json', _encodeProfile(profile));
-      if (profile.section.isNotEmpty) {
-        await _db.setMeta('selected_section', profile.section);
-      }
-      if (studentId <= 0 && profile.studentId > 0) {
-        studentId = profile.studentId;
-        await _vault.setVerifiedStudentId(studentId);
-      }
-    } on ErpException {
-      // Non-fatal; keep cached/merged profile.
-      if (profile.photoUrl.isNotEmpty || profile.name.isNotEmpty) {
-        await _db.setMeta('user_profile_json', _encodeProfile(profile));
-      }
+
+    // Progressive paint: surface real monthly totals before slower log pages finish.
+    if (onProgress != null && months.isNotEmpty) {
+      final cachedLogs = await _db.getAllLogs();
+      final partialOverall = _buildOverall(
+        months: months,
+        logs: cachedLogs,
+        studentName: profile.name.isNotEmpty ? profile.name : (monthlyResult.studentName ?? ''),
+        rollNo: profile.rollNo,
+        studentId: studentId,
+        section: section,
+        lastUpdatedMillis: DateTime.now().millisecondsSinceEpoch,
+        isHistoryComplete: true,
+        totalItemsFromServer: null,
+      );
+      onProgress(partialOverall, null);
     }
 
-    final logsResult = await _api.fetchStudentAttendanceLogs(studentId: studentId);
-    await _db.replaceAttendanceLogs(logsResult.records);
-    await _db.setMeta('history_complete', logsResult.isHistoryComplete ? 'true' : 'false');
-    if (logsResult.totalItemsFromServer != null) {
-      await _db.setMeta('history_total_server', logsResult.totalItemsFromServer.toString());
+    // If studentId was only discovered via monthly/profile response, fetch logs now.
+    if (logsFuture == null) {
+      if (studentId <= 0) {
+        final fetchedProfile = await profileFuture;
+        if (fetchedProfile != null) {
+          profile = fetchedProfile.mergeFallback(profile);
+          if (profile.section.isNotEmpty) section = profile.section;
+          if (profile.studentId > 0) {
+            studentId = profile.studentId;
+            await _vault.setVerifiedStudentId(studentId);
+          }
+          await _db.setMeta('user_profile_json', _encodeProfile(profile));
+        }
+      }
+      logsFuture = _api.fetchStudentAttendanceLogs(studentId: studentId);
     }
+
+    final logsResult = await logsFuture;
+    await Future.wait([
+      _db.replaceAttendanceLogs(logsResult.records),
+      _db.setMeta('history_complete', logsResult.isHistoryComplete ? 'true' : 'false'),
+      if (logsResult.totalItemsFromServer != null)
+        _db.setMeta('history_total_server', logsResult.totalItemsFromServer.toString()),
+    ]);
 
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     await _db.setMeta('last_sync_ms', nowMs.toString());
 
-    var alertsSent = 0;
-    final notifEnabled = (await _db.getMeta('notification_enabled')) != 'false';
-    if (triggerNotifications && notifEnabled) {
-      alertsSent = await _processNotificationChanges(logsResult.records, nowMs);
-    }
-
-    final section = (await _db.getMeta('selected_section')) ?? profile.section;
     final overall = _buildOverall(
       months: months,
       logs: logsResult.records,
@@ -187,9 +225,65 @@ class AttendanceRepository {
       logs: logsResult.records,
     );
 
-    final goal = int.tryParse((await _db.getMeta('target_attendance_goal')) ?? '') ?? 75;
-    await _widgetSync.pushSnapshot(overall: overall, targetGoal: goal);
+    Future<int> finishSecondary() async {
+      final weekly = await weeklyFuture;
+      if (weekly.isNotEmpty) {
+        await _db.replaceWeeklyPeriods(weekly);
+      }
 
+      final fetchedProfile = await profileFuture;
+      if (fetchedProfile != null) {
+        profile = fetchedProfile.mergeFallback(profile);
+        await _db.setMeta('user_profile_json', _encodeProfile(profile));
+        if (profile.section.isNotEmpty) {
+          section = profile.section;
+          await _db.setMeta('selected_section', profile.section);
+        }
+        if (studentId <= 0 && profile.studentId > 0) {
+          studentId = profile.studentId;
+          await _vault.setVerifiedStudentId(studentId);
+        }
+        if (onProgress != null &&
+            (profile.name != overall.studentName || section != overall.section)) {
+          onProgress(
+            _buildOverall(
+              months: months,
+              logs: logsResult.records,
+              studentName: profile.name.isNotEmpty ? profile.name : overall.studentName,
+              rollNo: profile.rollNo,
+              studentId: studentId,
+              section: section,
+              lastUpdatedMillis: nowMs,
+              isHistoryComplete: logsResult.isHistoryComplete,
+              totalItemsFromServer: logsResult.totalItemsFromServer,
+            ),
+            reconciliation,
+          );
+        }
+      } else if (profile.photoUrl.isNotEmpty || profile.name.isNotEmpty) {
+        await _db.setMeta('user_profile_json', _encodeProfile(profile));
+      }
+
+      var alertsSent = 0;
+      final notifEnabled = (await _db.getMeta('notification_enabled')) != 'false';
+      if (triggerNotifications && notifEnabled) {
+        alertsSent = await _processNotificationChanges(logsResult.records, nowMs);
+      }
+      final goal = int.tryParse((await _db.getMeta('target_attendance_goal')) ?? '') ?? 75;
+      await _widgetSync.pushSnapshot(overall: overall, targetGoal: goal);
+      return alertsSent;
+    }
+
+    if (deferSecondaryWork) {
+      unawaited(finishSecondary().catchError((_) => 0));
+      return AttendanceSyncResult(
+        overall: overall,
+        reconciliation: reconciliation,
+        newAlertsSent: 0,
+      );
+    }
+
+    final alertsSent = await finishSecondary();
     return AttendanceSyncResult(
       overall: overall,
       reconciliation: reconciliation,
