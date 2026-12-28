@@ -34,6 +34,7 @@ private val ALLOWED_OTA_HOSTS = setOf(
     "objects.githubusercontent.com",
     "objects.githubassets.com",
     "releases.githubusercontent.com",
+    "release-assets.githubusercontent.com",
     "github-releases.githubusercontent.com"
 )
 // ──────────────────────────────────────────────────────────────────────────────

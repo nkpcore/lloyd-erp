@@ -489,6 +489,12 @@ describe('admin v2 telemetry & remote config contracts', () => {
             assert.equal(v1.body.download_url, null);
             assert.equal(v1.body.source, 'legacy_v1_suppressed');
 
+            const v1Ua = makeMockRes();
+            await freshOta({ method: 'GET', query: {}, headers: { 'user-agent': 'LloydERP-Android/1.0.49' } }, v1Ua);
+            assert.equal(v1Ua.statusCode, 200);
+            assert.equal(v1Ua.body.has_update, false);
+            assert.equal(v1Ua.body.source, 'legacy_v1_suppressed');
+
             const v2 = makeMockRes();
             await freshOta({ method: 'GET', query: { current_version: '2.0.0' } }, v2);
             assert.equal(v2.statusCode, 200);

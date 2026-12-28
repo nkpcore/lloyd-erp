@@ -272,6 +272,9 @@ module.exports = async function handler(req, res) {
 
         const clientVersion = req.query.current_version || req.query.version || '';
         const cleanClient = cleanVersion(clientVersion);
+        const ua = String((req.headers && req.headers['user-agent']) || '');
+        const uaMatch = ua.match(/LloydERP-Android\/(\d+\.\d+(?:\.\d+)?)/i);
+        const detectedClient = cleanClient || (uaMatch ? cleanVersion(uaMatch[1]) : '');
 
         let latestVersion = (ghRelease && ghRelease.version)
             || (config && config.latest_version_name)
@@ -293,13 +296,13 @@ module.exports = async function handler(req, res) {
             return;
         }
 
-        // Suppress automatic update popup on legacy Kotlin v1.x installs while keeping
-        // v2.x OTA updates and web /download (current_version=0.0.0) fully active.
-        if (/^1\./.test(cleanClient)) {
+        // Suppress automatic update popup on legacy Kotlin v1.x installs (both query param and
+        // query-less User-Agent calls) while keeping v2.x OTA and web /download fully active.
+        if (/^1\./.test(detectedClient)) {
             res.status(200).json({
                 has_update: false,
-                latest_version: cleanClient,
-                current_version: cleanClient,
+                latest_version: detectedClient,
+                current_version: detectedClient,
                 download_url: null,
                 release_notes: 'In-app prompt disabled for v1.x. Install v2 from lloyd-erp-sand.vercel.app/download.',
                 sha256: null,
