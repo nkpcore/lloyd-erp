@@ -1081,6 +1081,10 @@ class LloydAdminConsole {
       if (res.status === 401) { this.lockPortal(); return; }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) { this._toast(data.error || 'Ban update failed', 'error'); return; }
+      if (action === 'unban' && ((deviceId && data.is_device_banned) || (studentId && data.is_student_banned))) {
+        this._toast('Restore did not persist on server. Please retry.', 'error');
+        return;
+      }
       this.config.banned_devices = data.banned_devices || [];
       this.config.banned_students = data.banned_students || [];
       this._persistConfig();

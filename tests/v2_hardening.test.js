@@ -509,4 +509,75 @@ describe('admin v2 telemetry & remote config contracts', () => {
             global.fetch = origFetch;
         }
     });
+
+    test('updateBanSets unbanning the LAST banned device/student in Redis does not resurrect legacy config bans', async () => {
+        const origFetch = global.fetch;
+        const savedUrl = process.env.UPSTASH_REDIS_REST_URL;
+        const savedTok = process.env.UPSTASH_REDIS_REST_TOKEN;
+        const kv = new Map();
+        const sets = new Map();
+        kv.set('lloyd_fleet_config', JSON.stringify({
+            banned_devices: ['LAST-DEV-1'],
+            banned_students: [42424],
+        }));
+        sets.set('lloyd_fleet_banned_devices', new Set(['LAST-DEV-1']));
+        sets.set('lloyd_fleet_banned_students', new Set(['42424']));
+
+        process.env.UPSTASH_REDIS_REST_URL = 'https://mock-upstash.local';
+        process.env.UPSTASH_REDIS_REST_TOKEN = 'mock-token';
+        try {
+            global.fetch = async (_url, opts) => {
+                const cmd = JSON.parse(opts.body);
+                const [op, key, ...args] = cmd;
+                const upper = String(op).toUpperCase();
+                let result = null;
+                if (upper === 'GET') result = kv.has(key) ? kv.get(key) : null;
+                else if (upper === 'SET') { kv.set(key, args[0]); result = 'OK'; }
+                else if (upper === 'EXISTS') result = (sets.has(key) && sets.get(key).size > 0) ? 1 : 0;
+                else if (upper === 'SMEMBERS') result = sets.has(key) ? Array.from(sets.get(key)) : [];
+                else if (upper === 'SADD') {
+                    if (!sets.has(key)) sets.set(key, new Set());
+                    let added = 0;
+                    for (const a of args) { if (!sets.get(key).has(a)) { sets.get(key).add(a); added++; } }
+                    result = added;
+                } else if (upper === 'SREM') {
+                    let removed = 0;
+                    const s = sets.get(key);
+                    if (s) {
+                        for (const a of args) { if (s.delete(a)) removed++; }
+                        // Mirror real Redis behavior: deleting the last member deletes the set key!
+                        if (s.size === 0) sets.delete(key);
+                    }
+                    result = removed;
+                }
+                return new Response(JSON.stringify({ result }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+            };
+
+            const dbKey = require.resolve('../api/lib/db.js');
+            delete require.cache[dbKey];
+            const freshDb = require('../api/lib/db.js');
+
+            const devUnban = await freshDb.updateBanSets({ deviceId: 'last-dev-1', action: 'unban' });
+            assert.equal(devUnban.ok, true);
+            assert.equal(devUnban.isDeviceBanned, false);
+            assert.deepEqual(devUnban.config.banned_devices, []);
+            assert.deepEqual(devUnban.config.banned_students, [42424]);
+
+            const stuUnban = await freshDb.updateBanSets({ studentId: 42424, action: 'unban' });
+            assert.equal(stuUnban.ok, true);
+            assert.equal(stuUnban.isStudentBanned, false);
+            assert.deepEqual(stuUnban.config.banned_devices, []);
+            assert.deepEqual(stuUnban.config.banned_students, []);
+
+            const afterSets = await freshDb.getBanSets();
+            assert.equal(afterSets.bannedDevices.size, 0);
+            assert.equal(afterSets.bannedStudents.size, 0);
+        } finally {
+            global.fetch = origFetch;
+            if (savedUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL;
+            else process.env.UPSTASH_REDIS_REST_URL = savedUrl;
+            if (savedTok === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN;
+            else process.env.UPSTASH_REDIS_REST_TOKEN = savedTok;
+        }
+    });
 });

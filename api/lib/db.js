@@ -302,7 +302,8 @@ async function saveConfig(config) {
         if (!writeRes.ok) {
             return { ok: false, error: writeRes.error };
         }
-        return { ok: true, config: nextConfig };
+        memConfig = nextConfig;
+        return { ok: true, config: { ...nextConfig } };
     }
 
     memConfig = nextConfig;
@@ -436,44 +437,61 @@ async function updateBanSets({ deviceId = null, studentId = null, action }) {
     }
 
     // One-time seed of legacy config.banned_* into Redis sets if the set key does not exist yet.
+    // Track exact post-mutation arrays directly because Redis automatically deletes a set key
+    // when SREM removes its last member — calling getBanSets() afterward would resurrect the
+    // still-unupdated legacy config.banned_* array!
     const currentConfig = await getConfig();
+    let nextDevices = null;
+    let nextStudents = null;
+
     if (cleanDevice) {
         const existsRes = await storeExec(
             () => upstashRestExec('exists', BANNED_DEVICES_SET_KEY),
             (r) => r.exists(BANNED_DEVICES_SET_KEY)
         );
         if (!existsRes.ok) return { ok: false, error: existsRes.error };
-        if (Number(existsRes.result) === 0 && Array.isArray(currentConfig.banned_devices) && currentConfig.banned_devices.length > 0) {
-            const legacyDevs = Array.from(new Set(currentConfig.banned_devices.map(d => String(d).trim().toLowerCase()).filter(Boolean)));
+        let currentMembers = [];
+        if (Number(existsRes.result) === 0) {
+            const legacyDevs = Array.from(new Set(
+                (Array.isArray(currentConfig.banned_devices) ? currentConfig.banned_devices : [])
+                    .map(d => String(d || '').trim().toLowerCase())
+                    .filter(Boolean)
+            ));
             if (legacyDevs.length > 0) {
-                await storeExec(
+                const seedRes = await storeExec(
                     () => upstashRestExec('sadd', BANNED_DEVICES_SET_KEY, ...legacyDevs),
                     (r) => r.sAdd(BANNED_DEVICES_SET_KEY, legacyDevs)
                 );
+                if (!seedRes.ok) return { ok: false, error: seedRes.error };
             }
+            currentMembers = legacyDevs;
+        } else {
+            const membersRes = await storeExec(
+                () => upstashRestExec('smembers', BANNED_DEVICES_SET_KEY),
+                (r) => r.sMembers(BANNED_DEVICES_SET_KEY)
+            );
+            if (!membersRes.ok) return { ok: false, error: membersRes.error };
+            currentMembers = Array.isArray(membersRes.result) ? membersRes.result.map(d => String(d || '').trim()).filter(Boolean) : [];
         }
+
         if (isBan) {
             const mutRes = await storeExec(
                 () => upstashRestExec('sadd', BANNED_DEVICES_SET_KEY, cleanDevice),
                 (r) => r.sAdd(BANNED_DEVICES_SET_KEY, cleanDevice)
             );
             if (!mutRes.ok) return { ok: false, error: mutRes.error };
+            const seen = new Set(currentMembers.map(d => d.toLowerCase()));
+            nextDevices = seen.has(cleanDevice) ? currentMembers : [...currentMembers, cleanDevice];
         } else {
             // Remove both canonical lowercase and any legacy mixed-case entries so unban always succeeds.
-            const membersRes = await storeExec(
-                () => upstashRestExec('smembers', BANNED_DEVICES_SET_KEY),
-                (r) => r.sMembers(BANNED_DEVICES_SET_KEY)
-            );
-            if (!membersRes.ok) return { ok: false, error: membersRes.error };
-            const toRemove = (Array.isArray(membersRes.result) ? membersRes.result : [])
-                .map(d => String(d || ''))
-                .filter(d => d.trim().toLowerCase() === cleanDevice);
+            const toRemove = currentMembers.filter(d => d.toLowerCase() === cleanDevice);
             if (toRemove.length === 0) toRemove.push(cleanDevice);
             const mutRes = await storeExec(
                 () => upstashRestExec('srem', BANNED_DEVICES_SET_KEY, ...toRemove),
                 (r) => r.sRem(BANNED_DEVICES_SET_KEY, toRemove)
             );
             if (!mutRes.ok) return { ok: false, error: mutRes.error };
+            nextDevices = currentMembers.filter(d => d.toLowerCase() !== cleanDevice);
         }
     }
 
@@ -483,25 +501,53 @@ async function updateBanSets({ deviceId = null, studentId = null, action }) {
             (r) => r.exists(BANNED_STUDENTS_SET_KEY)
         );
         if (!existsRes.ok) return { ok: false, error: existsRes.error };
-        if (Number(existsRes.result) === 0 && Array.isArray(currentConfig.banned_students) && currentConfig.banned_students.length > 0) {
-            const legacyStus = currentConfig.banned_students
-                .map(s => String(parseInt(s, 10)))
-                .filter(s => /^\d+$/.test(s) && Number(s) > 0);
+        let currentMembers = [];
+        if (Number(existsRes.result) === 0) {
+            const legacyStus = Array.from(new Set(
+                (Array.isArray(currentConfig.banned_students) ? currentConfig.banned_students : [])
+                    .map(s => String(parseInt(s, 10)))
+                    .filter(s => /^\d+$/.test(s) && Number(s) > 0)
+            ));
             if (legacyStus.length > 0) {
-                await storeExec(
+                const seedRes = await storeExec(
                     () => upstashRestExec('sadd', BANNED_STUDENTS_SET_KEY, ...legacyStus),
                     (r) => r.sAdd(BANNED_STUDENTS_SET_KEY, legacyStus)
                 );
+                if (!seedRes.ok) return { ok: false, error: seedRes.error };
             }
+            currentMembers = legacyStus;
+        } else {
+            const membersRes = await storeExec(
+                () => upstashRestExec('smembers', BANNED_STUDENTS_SET_KEY),
+                (r) => r.sMembers(BANNED_STUDENTS_SET_KEY)
+            );
+            if (!membersRes.ok) return { ok: false, error: membersRes.error };
+            currentMembers = (Array.isArray(membersRes.result) ? membersRes.result : [])
+                .map(s => String(parseInt(s, 10)))
+                .filter(s => /^\d+$/.test(s) && Number(s) > 0);
         }
+
         const mutRes = await storeExec(
             () => upstashRestExec(isBan ? 'sadd' : 'srem', BANNED_STUDENTS_SET_KEY, cleanStudent),
             (r) => (isBan ? r.sAdd(BANNED_STUDENTS_SET_KEY, cleanStudent) : r.sRem(BANNED_STUDENTS_SET_KEY, cleanStudent))
         );
         if (!mutRes.ok) return { ok: false, error: mutRes.error };
+
+        if (isBan) {
+            nextStudents = Array.from(new Set([...currentMembers, cleanStudent])).map(Number);
+        } else {
+            nextStudents = Array.from(new Set(currentMembers.filter(s => s !== cleanStudent))).map(Number);
+        }
     }
 
-    const updatedSets = await getBanSets();
+    // For whichever ban dimension was not modified in this call, preserve its authoritative state.
+    if (nextDevices === null || nextStudents === null) {
+        const currentSets = await getBanSets();
+        if (nextDevices === null) nextDevices = Array.from(currentSets.bannedDevices);
+        if (nextStudents === null) nextStudents = Array.from(currentSets.bannedStudents);
+    }
+
+    const updatedSets = normalizeBanSets(nextDevices, nextStudents);
     const mirrorConfig = {
         ...currentConfig,
         banned_devices: Array.from(updatedSets.bannedDevices),
@@ -513,7 +559,7 @@ async function updateBanSets({ deviceId = null, studentId = null, action }) {
     return {
         ok: true,
         config: saveResult.config,
-        isDeviceBanned: cleanDevice ? updatedSets.bannedDevicesLower.has(cleanDevice.toLowerCase()) : false,
+        isDeviceBanned: cleanDevice ? updatedSets.bannedDevicesLower.has(cleanDevice) : false,
         isStudentBanned: cleanStudent ? updatedSets.bannedStudents.has(Number(cleanStudent)) : false,
     };
 }
