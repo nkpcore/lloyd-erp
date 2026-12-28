@@ -57,7 +57,7 @@ const VIEW_META = {
 };
 
 const PAGE_SIZE = 50;
-const POLL_MS = 30_000;
+const POLL_MS = 10_000;
 
 class LloydAdminConsole {
   constructor() {
@@ -503,10 +503,10 @@ class LloydAdminConsole {
     this._setSyncState('Syncing…', 'online');
     try {
       const [cfgRes, telRes, fbRes, healthRes] = await Promise.allSettled([
-        fetch(this._api('/config/admin'), { headers: this._headers(false) }),
-        fetch(this._api('/telemetry'), { headers: this._headers(false) }),
-        fetch(this._api('/feedback?limit=200'), { headers: this._headers(false) }),
-        fetch(this._api('/health'), { headers: { Accept: 'application/json' } }),
+        fetch(this._api('/config/admin'), { headers: this._headers(false), cache: 'no-store' }),
+        fetch(this._api('/telemetry'), { headers: this._headers(false), cache: 'no-store' }),
+        fetch(this._api('/feedback?limit=200'), { headers: this._headers(false), cache: 'no-store' }),
+        fetch(this._api('/health'), { headers: { Accept: 'application/json' }, cache: 'no-store' }),
       ]);
 
       for (const r of [cfgRes, telRes, fbRes]) {
@@ -547,9 +547,16 @@ class LloydAdminConsole {
       this._applyFilters();
       this._renderFeedback();
       this._updateNavBadges();
-      this._setSyncState(`Synced ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`, 'online');
+      if (this.inspectedId && document.getElementById('deviceInspector').classList.contains('open')) {
+        this._openInspector(this.inspectedId);
+      }
+      const hadError =
+        cfgRes.status !== 'fulfilled' || !cfgRes.value.ok ||
+        telRes.status !== 'fulfilled' || !telRes.value.ok;
+      const clock = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      this._setSyncState(hadError ? `Partial sync ${clock}` : `Live · ${clock}`, hadError ? 'error' : 'online');
       this._startPolling();
-      if (manual) this._toast('Fleet data refreshed', 'success');
+      if (manual) this._toast(hadError ? 'Some data failed to refresh' : 'Fleet data refreshed', hadError ? 'error' : 'success');
     } catch (_) {
       this._setSyncState('Sync failed', 'error');
       this._toast('Failed to refresh fleet data', 'error');
