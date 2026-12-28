@@ -36,6 +36,10 @@ describe('api/lib/ota-utils.js strict parsed URL allowlist & semver', () => {
             true
         );
         assert.equal(
+            isValidOtaUrl('https://release-assets.githubusercontent.com/github-production-release-asset/123'),
+            true
+        );
+        assert.equal(
             isValidOtaUrl('https://lloyd-erp-sand.vercel.app/api/ota/download'),
             true
         );

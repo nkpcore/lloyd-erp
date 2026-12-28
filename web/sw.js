@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lloyd-attendance-v3';
+const CACHE_NAME = 'lloyd-attendance-v2';
 const APP_SHELL = ['/', '/index.html', '/manifest.json', '/download/'];
 
 const NON_CACHEABLE_PREFIXES = [

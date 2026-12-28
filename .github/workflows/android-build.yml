@@ -3,7 +3,6 @@ name: Build & Release Lloyd ERP v2
 on:
   push:
     branches: [ "main" ]
-    tags: [ "v*" ]
   workflow_dispatch:
     inputs:
       create_release:
@@ -69,6 +68,7 @@ jobs:
   release:
     name: Build & Release Flutter Android APK
     runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch'
     needs: [node-api-tests, web-build]
     permissions:
       contents: write

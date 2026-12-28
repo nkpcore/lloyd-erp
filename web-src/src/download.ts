@@ -48,6 +48,7 @@ function isAllowedApkUrl(raw: string | null | undefined): boolean {
       'objects.githubusercontent.com',
       'objects.githubassets.com',
       'releases.githubusercontent.com',
+      'release-assets.githubusercontent.com',
       'github-releases.githubusercontent.com',
       'lloyd-erp-sand.vercel.app',
     ].includes(host);

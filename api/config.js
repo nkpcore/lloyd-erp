@@ -11,6 +11,7 @@ const {
     isValidOtaUrl,
     normalizeSha256,
     pickApkAsset,
+    resolvePublicBaseUrl,
 } = require('./lib/ota-utils');
 
 function setCors(res) {
@@ -129,10 +130,13 @@ module.exports = async function handler(req, res) {
                 return;
             }
 
-            // SECURITY: Strip ban lists from public response.
-            // Devices must call POST /api/access-check to check only their own status.
+            // SECURITY: Strip ban lists from public response and expose the streaming proxy URL
+            // so legacy v1.0.x clients don't fail redirect checks on release-assets.githubusercontent.com.
             const { banned_devices, banned_students, ...publicConfig } = config;
             void banned_devices; void banned_students;
+            if (gh && gh.download_url && isValidOtaUrl(gh.download_url)) {
+                publicConfig.download_url = `${resolvePublicBaseUrl()}/api/ota/download`;
+            }
             res.status(200).json(publicConfig);
             return;
         }

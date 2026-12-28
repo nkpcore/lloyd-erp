@@ -4,6 +4,7 @@
  * Zero stale local APK fallbacks; strict parsed URL validation; honest HTTP 503 on outages.
  */
 
+const { Readable } = require('stream');
 const db = require('./lib/db');
 const {
     cleanVersion,
@@ -14,6 +15,40 @@ const {
     resolvePublicBaseUrl,
     pickApkAsset,
 } = require('./lib/ota-utils');
+
+async function openValidatedApkStream(initialUrl, method = 'GET') {
+    let currentUrl = initialUrl;
+    for (let hop = 0; hop < 6; hop++) {
+        if (!isValidOtaUrl(currentUrl) || isSelfOtaLoopUrl(currentUrl)) {
+            const err = new Error('Untrusted download redirect target');
+            err.statusCode = 403;
+            throw err;
+        }
+        const upstream = await fetch(currentUrl, {
+            method,
+            redirect: 'manual',
+            headers: {
+                'User-Agent': 'LloydERP-OTA-Proxy',
+                'Accept': 'application/vnd.android.package-archive, application/octet-stream;q=0.9, */*;q=0.1',
+            },
+            signal: AbortSignal.timeout(30000),
+        });
+        if ([301, 302, 303, 307, 308].includes(upstream.status)) {
+            const loc = upstream.headers.get('location');
+            if (!loc) {
+                const err = new Error('Empty redirect location from release host');
+                err.statusCode = 502;
+                throw err;
+            }
+            currentUrl = new URL(loc, currentUrl).toString();
+            continue;
+        }
+        return upstream;
+    }
+    const err = new Error('Too many redirects from release host');
+    err.statusCode = 502;
+    throw err;
+}
 
 function setCors(res) {
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -116,7 +151,7 @@ module.exports = async function handler(req, res) {
         return;
     }
 
-    if (req.method !== 'GET') {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.status(405).json({ error: 'Method not allowed' });
         return;
     }
@@ -154,32 +189,76 @@ module.exports = async function handler(req, res) {
         }
 
         if (isDownload) {
+            let target = null;
+            let filename = 'LloydAttendance-latest.apk';
             if (ghRelease && ghRelease.browserDownloadUrl) {
                 if (isSelfOtaLoopUrl(ghRelease.browserDownloadUrl) || !isValidOtaUrl(ghRelease.browserDownloadUrl)) {
                     res.status(403).json({ error: 'Untrusted download URL' });
                     return;
                 }
-                res.writeHead(302, { 'Location': ghRelease.browserDownloadUrl });
-                res.end();
-                return;
-            }
-
-            if (config.download_url && !isSelfOtaLoopUrl(config.download_url)) {
-                let target = config.download_url.trim();
-                if (!target.startsWith('http://') && !target.startsWith('https://')) {
-                    target = `${baseUrl}/${target.replace(/^\/+/, '')}`;
-                }
-                if (!isValidOtaUrl(target)) {
+                target = ghRelease.browserDownloadUrl;
+                try {
+                    const seg = new URL(target).pathname.split('/').pop();
+                    if (seg && seg.toLowerCase().endsWith('.apk')) {
+                        filename = seg.replace(/[^a-zA-Z0-9._-]/g, '_');
+                    }
+                } catch (_) {}
+            } else if (config.download_url && !isSelfOtaLoopUrl(config.download_url)) {
+                const candidate = config.download_url.trim();
+                const resolved = (candidate.startsWith('http://') || candidate.startsWith('https://'))
+                    ? candidate
+                    : `${baseUrl}/${candidate.replace(/^\/+/, '')}`;
+                if (!isValidOtaUrl(resolved)) {
                     res.status(403).json({ error: 'Untrusted download URL' });
                     return;
                 }
-                res.writeHead(302, { 'Location': target });
-                res.end();
+                target = resolved;
+            }
+
+            if (!target) {
+                res.status(503).json({ error: 'Live release APK is temporarily unavailable. Please try again shortly.' });
                 return;
             }
 
-            res.status(503).json({ error: 'Live release APK is temporarily unavailable. Please try again shortly.' });
-            return;
+            // Stream APK bytes directly through HTTPS /api/ota/download so older v1.0.x clients
+            // never fail OkHttp redirect checks against GitHub's release-assets.githubusercontent.com host.
+            try {
+                const upstream = await openValidatedApkStream(target, req.method === 'HEAD' ? 'HEAD' : 'GET');
+                if (!upstream.ok) {
+                    res.status(502).json({ error: `Release host returned HTTP ${upstream.status}` });
+                    return;
+                }
+                res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+                res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+                const contentLen = upstream.headers.get('content-length');
+                if (contentLen && /^\d+$/.test(contentLen)) {
+                    res.setHeader('Content-Length', contentLen);
+                }
+                if (req.method === 'HEAD' || !upstream.body) {
+                    res.statusCode = 200;
+                    res.end();
+                    return;
+                }
+                res.statusCode = 200;
+                const nodeStream = Readable.fromWeb(upstream.body);
+                res.on('close', () => {
+                    if (!res.writableEnded) nodeStream.destroy();
+                });
+                nodeStream.on('error', () => {
+                    if (!res.headersSent) res.status(502).json({ error: 'Stream interrupted' });
+                    else res.end();
+                });
+                nodeStream.pipe(res);
+                return;
+            } catch (streamErr) {
+                const code = streamErr && streamErr.statusCode ? streamErr.statusCode : 502;
+                if (!res.headersSent) {
+                    res.status(code).json({ error: 'Failed to stream release APK.' });
+                } else {
+                    res.end();
+                }
+                return;
+            }
         }
 
         const clientVersion = req.query.current_version || req.query.version || '';
@@ -218,7 +297,9 @@ module.exports = async function handler(req, res) {
                 !isSelfOtaLoopUrl(ghRelease.browserDownloadUrl) &&
                 isValidOtaUrl(ghRelease.browserDownloadUrl)
             ) {
-                downloadUrl = ghRelease.browserDownloadUrl;
+                // Return the streaming proxy URL so legacy v1.0.x clients (which don't allowlist
+                // release-assets.githubusercontent.com) and v2.0.x clients both download seamlessly.
+                downloadUrl = `${baseUrl}/api/ota/download`;
                 // Never pair a live GitHub release URL with potentially stale config.sha256.
                 expectedSha256 = ghRelease.sha256 || null;
             } else if (!ghRelease && config.download_url && !isSelfOtaLoopUrl(config.download_url)) {
@@ -227,7 +308,7 @@ module.exports = async function handler(req, res) {
                     ? dl
                     : `${baseUrl}/${dl.replace(/^\/+/, '')}`;
                 if (isValidOtaUrl(resolved)) {
-                    downloadUrl = resolved;
+                    downloadUrl = `${baseUrl}/api/ota/download`;
                     expectedSha256 = normalizeSha256(config?.sha256) || null;
                 }
             }

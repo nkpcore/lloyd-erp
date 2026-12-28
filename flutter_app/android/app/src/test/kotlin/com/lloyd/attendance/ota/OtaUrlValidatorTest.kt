@@ -11,6 +11,7 @@ class OtaUrlValidatorTest {
         assertTrue(OtaUrlValidator.isAllowedUrl("https://github.com/nkpcore/lloyd-erp/releases/download/v2.0.0/LloydAttendance-v2.0.0.apk"))
         assertTrue(OtaUrlValidator.isAllowedUrl("https://objects.githubusercontent.com/github-production-release-asset/123"))
         assertTrue(OtaUrlValidator.isAllowedUrl("https://releases.githubusercontent.com/asset/123"))
+        assertTrue(OtaUrlValidator.isAllowedUrl("https://release-assets.githubusercontent.com/github-production-release-asset/123"))
     }
 
     @Test
