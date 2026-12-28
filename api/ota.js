@@ -284,6 +284,21 @@ module.exports = async function handler(req, res) {
             return;
         }
 
+        // Suppress automatic update popup on legacy Kotlin v1.x installs while keeping
+        // v2.x OTA updates and web /download (current_version=0.0.0) fully active.
+        if (/^1\./.test(cleanClient)) {
+            res.status(200).json({
+                has_update: false,
+                latest_version: cleanClient,
+                current_version: cleanClient,
+                download_url: null,
+                release_notes: 'In-app prompt disabled for v1.x. Install v2 from lloyd-erp-sand.vercel.app/download.',
+                sha256: null,
+                source: 'legacy_v1_suppressed'
+            });
+            return;
+        }
+
         const hasUpdate = isNewerVersion(latestVersion, cleanClient);
 
         let downloadUrl = null;

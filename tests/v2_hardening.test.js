@@ -460,4 +460,47 @@ describe('admin v2 telemetry & remote config contracts', () => {
             fs.rmSync(tmpDir, { recursive: true, force: true });
         }
     });
+
+    test('api/ota.js suppresses update popup for legacy 1.x while keeping 0.0.0 and 2.x active', async () => {
+        const origFetch = global.fetch;
+        try {
+            global.fetch = async (url) => {
+                if (String(url).includes('/releases/latest')) {
+                    return new Response(JSON.stringify({
+                        tag_name: 'v2.0.1',
+                        body: 'Release notes',
+                        assets: [{
+                            name: 'LloydAttendance-v2.0.1-arm64.apk',
+                            browser_download_url: 'https://github.com/nkpcore/lloyd-erp/releases/download/v2.0.1/LloydAttendance-v2.0.1-arm64.apk',
+                            digest: 'sha256:79bbba385d5c86962c356774e12ab0eed51df04ce400694b1349de2f2ad341e2',
+                        }],
+                    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+                }
+                return new Response('Not Found', { status: 404 });
+            };
+            const otaKey = require.resolve('../api/ota.js');
+            delete require.cache[otaKey];
+            const freshOta = require('../api/ota.js');
+
+            const v1 = makeMockRes();
+            await freshOta({ method: 'GET', query: { current_version: '1.0.47' } }, v1);
+            assert.equal(v1.statusCode, 200);
+            assert.equal(v1.body.has_update, false);
+            assert.equal(v1.body.download_url, null);
+            assert.equal(v1.body.source, 'legacy_v1_suppressed');
+
+            const v2 = makeMockRes();
+            await freshOta({ method: 'GET', query: { current_version: '2.0.0' } }, v2);
+            assert.equal(v2.statusCode, 200);
+            assert.equal(v2.body.has_update, true);
+            assert.equal(v2.body.latest_version, '2.0.1');
+
+            const dl = makeMockRes();
+            await freshOta({ method: 'GET', query: { current_version: '0.0.0' } }, dl);
+            assert.equal(dl.statusCode, 200);
+            assert.equal(dl.body.has_update, true);
+        } finally {
+            global.fetch = origFetch;
+        }
+    });
 });
