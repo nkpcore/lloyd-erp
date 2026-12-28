@@ -61,3 +61,8 @@ erp-bundle/
 ui-ux-pro-max-skill/
 .github/context-mode/
 
+
+# Android release signing secrets
+key.properties
+*.jks
+*.keystore

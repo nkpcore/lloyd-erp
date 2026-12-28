@@ -1,91 +1,93 @@
 /**
  * Lloyd ERP — Dynamic In-App OTA Update Resolution API (Vercel Serverless / Cloud)
- * Resolves releases dynamically from live fleet governance, server state, and GitHub Releases.
- * Zero hardcoded fallback lock-in: checks fleet config, live releases, and direct downloads.
+ * Resolves releases dynamically from GitHub Releases and fleet governance.
+ * Zero stale local APK fallbacks; strict parsed URL validation; honest HTTP 503 on outages.
  */
 
 const db = require('./lib/db');
+const {
+    cleanVersion,
+    isNewerVersion,
+    isValidOtaUrl,
+    isSelfOtaLoopUrl,
+    normalizeSha256,
+    resolvePublicBaseUrl,
+    pickApkAsset,
+} = require('./lib/ota-utils');
 
 function setCors(res) {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Accept');
-}
-
-function cleanVersion(v) {
-    return (v || '').trim().replace(/^[vV]/, '').trim();
-}
-
-function isNewerVersion(remote, current) {
-    const rParts = cleanVersion(remote).split('.').map(n => parseInt(n) || 0);
-    const cParts = cleanVersion(current).split('.').map(n => parseInt(n) || 0);
-    const maxLen = Math.max(rParts.length, cParts.length);
-    for (let i = 0; i < maxLen; i++) {
-        const r = rParts[i] || 0;
-        const c = cParts[i] || 0;
-        if (r > c) return true;
-        if (r < c) return false;
-    }
-    return false;
-}
-
-function isValidOtaUrl(url, currentHost = null) {
-    if (!url || typeof url !== 'string' || !url.startsWith('https://')) return false;
-    const ALLOWED_HOSTS = [
-        'github.com/nkpcore/lloyd-erp/releases/',
-        'objects.githubusercontent.com/',
-        'github-releases.githubusercontent.com/',
-        'raw.githubusercontent.com/nkpcore/lloyd-erp/',
-        'lloyd-erp-sand.vercel.app/'
-    ];
-    if (ALLOWED_HOSTS.some(h => url.includes(h))) return true;
-    if (currentHost && url.startsWith(`https://${currentHost}/`)) return true;
-    return false;
+    res.setHeader('Cache-Control', 'no-store');
 }
 
 let cachedGhRelease = null;
 let lastGhCheckTime = 0;
+let lastGhFailureTime = 0;
+const GH_CACHE_MS = 60000;
+
+async function fetchSha256FromAsset(sha256BrowserUrl, headers) {
+    if (!sha256BrowserUrl || !isValidOtaUrl(sha256BrowserUrl)) return null;
+    try {
+        // Never forward Authorization token to third-party redirects; use validated host only.
+        const reqHeaders = { 'User-Agent': 'LloydERP-OTA-Server' };
+        if (headers && headers.Authorization && new URL(sha256BrowserUrl).hostname.toLowerCase() === 'api.github.com') {
+            reqHeaders.Authorization = headers.Authorization;
+        }
+        const hashResp = await fetch(sha256BrowserUrl, {
+            headers: reqHeaders,
+            signal: AbortSignal.timeout(2500)
+        });
+        if (hashResp.ok) {
+            const text = await hashResp.text();
+            return normalizeSha256(text.trim().split(/\s+/)[0]);
+        }
+    } catch (_) {}
+    return null;
+}
 
 async function getLiveGitHubRelease() {
     const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
     const repo = process.env.GITHUB_REPOSITORY || 'nkpcore/lloyd-erp';
     const now = Date.now();
+    const headers = {
+        'User-Agent': 'LloydERP-OTA-Server',
+        'Accept': 'application/vnd.github.v3+json'
+    };
+    if (token) {
+        headers['Authorization'] = `Bearer ${token}`;
+    }
 
-    if (cachedGhRelease && (now - lastGhCheckTime < 60000)) {
+    if (cachedGhRelease && (now - lastGhCheckTime < GH_CACHE_MS)) {
+        // Retry hash fetch if metadata succeeded earlier but transient .sha256 download failed.
+        if (!cachedGhRelease.sha256 && cachedGhRelease.sha256BrowserUrl) {
+            cachedGhRelease.sha256 = await fetchSha256FromAsset(cachedGhRelease.sha256BrowserUrl, headers);
+        }
         return cachedGhRelease;
+    }
+    if (lastGhFailureTime && (now - lastGhFailureTime < GH_CACHE_MS)) {
+        return null;
     }
 
     try {
-        const headers = {
-            'User-Agent': 'LloydERP-OTA-Server',
-            'Accept': 'application/vnd.github.v3+json'
-        };
-        if (token) {
-            headers['Authorization'] = `Bearer ${token}`;
-        }
-
         const resp = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
             headers,
-            signal: AbortSignal.timeout(1500)
+            signal: AbortSignal.timeout(2000)
         });
-        if (!resp.ok) return null;
+        if (!resp.ok) {
+            lastGhFailureTime = now;
+            return null;
+        }
 
         const release = await resp.json();
-        const apkAsset = (release.assets || []).find(a => (a.name || '').toLowerCase().endsWith('.apk'));
-        const sha256Asset = (release.assets || []).find(a => (a.name || '').toLowerCase().endsWith('.sha256'));
+        const assets = Array.isArray(release.assets) ? release.assets : [];
+        const apkAsset = pickApkAsset(assets);
+        const sha256Asset = assets.find(a => String(a?.name || '').toLowerCase().endsWith('.sha256'));
 
-        let sha256 = null;
-        if (sha256Asset && sha256Asset.browser_download_url) {
-            try {
-                const hashResp = await fetch(sha256Asset.browser_download_url, {
-                    headers,
-                    signal: AbortSignal.timeout(2000)
-                });
-                if (hashResp.ok) {
-                    const text = await hashResp.text();
-                    sha256 = text.trim().split(/\s+/)[0] || null;
-                }
-            } catch (_) {}
+        let sha256 = normalizeSha256(apkAsset && apkAsset.digest);
+        if (!sha256 && sha256Asset && sha256Asset.browser_download_url) {
+            sha256 = await fetchSha256FromAsset(sha256Asset.browser_download_url, headers);
         }
 
         cachedGhRelease = {
@@ -95,11 +97,13 @@ async function getLiveGitHubRelease() {
             assetUrl: apkAsset ? apkAsset.url : null,
             browserDownloadUrl: apkAsset ? apkAsset.browser_download_url : null,
             sha256BrowserUrl: sha256Asset ? sha256Asset.browser_download_url : null,
-            sha256: sha256
+            sha256
         };
         lastGhCheckTime = now;
+        lastGhFailureTime = 0;
         return cachedGhRelease;
     } catch (_) {
+        lastGhFailureTime = now;
         return null;
     }
 }
@@ -122,6 +126,7 @@ module.exports = async function handler(req, res) {
         const isSha256 = req.query.sha256 === 'true' || req.query.sha256 === '1';
         const config = await db.getConfig();
         const ghRelease = await getLiveGitHubRelease();
+        const baseUrl = resolvePublicBaseUrl();
 
         if (isSha256) {
             if (ghRelease && ghRelease.sha256) {
@@ -132,14 +137,13 @@ module.exports = async function handler(req, res) {
                 });
                 return;
             }
-            if (ghRelease && ghRelease.sha256BrowserUrl && isValidOtaUrl(ghRelease.sha256BrowserUrl)) {
-                res.writeHead(302, { 'Location': ghRelease.sha256BrowserUrl });
-                res.end();
+            if (ghRelease) {
+                res.status(404).json({ error: 'SHA256 checksum unavailable for live GitHub release' });
                 return;
             }
-            if (config && config.sha256) {
+            if (config && normalizeSha256(config.sha256)) {
                 res.status(200).json({
-                    sha256: config.sha256,
+                    sha256: normalizeSha256(config.sha256),
                     version: config.latest_version_name || null,
                     source: 'fleet_governance'
                 });
@@ -149,14 +153,9 @@ module.exports = async function handler(req, res) {
             return;
         }
 
-        const host = req.headers['x-forwarded-host'] || req.headers.host || '';
-        const proto = req.headers['x-forwarded-proto'] || 'https';
-        const baseUrl = host ? `${proto}://${host}` : 'https://lloyd-erp-sand.vercel.app';
-
-        // 1. If download action is requested, redirect to direct APK or proxy
         if (isDownload) {
             if (ghRelease && ghRelease.browserDownloadUrl) {
-                if (!isValidOtaUrl(ghRelease.browserDownloadUrl)) {
+                if (isSelfOtaLoopUrl(ghRelease.browserDownloadUrl) || !isValidOtaUrl(ghRelease.browserDownloadUrl)) {
                     res.status(403).json({ error: 'Untrusted download URL' });
                     return;
                 }
@@ -165,12 +164,12 @@ module.exports = async function handler(req, res) {
                 return;
             }
 
-            if (config.download_url && config.download_url.trim().length > 0 && !config.download_url.includes('/api/ota')) {
+            if (config.download_url && !isSelfOtaLoopUrl(config.download_url)) {
                 let target = config.download_url.trim();
                 if (!target.startsWith('http://') && !target.startsWith('https://')) {
                     target = `${baseUrl}/${target.replace(/^\/+/, '')}`;
                 }
-                if (!isValidOtaUrl(target, host)) {
+                if (!isValidOtaUrl(target)) {
                     res.status(403).json({ error: 'Untrusted download URL' });
                     return;
                 }
@@ -179,35 +178,19 @@ module.exports = async function handler(req, res) {
                 return;
             }
 
-            // Fallback to static release APK on Vercel CDN
-            res.writeHead(302, { 'Location': `${baseUrl}/downloads/LloydAttendance-latest.apk` });
-            res.end();
+            res.status(503).json({ error: 'Live release APK is temporarily unavailable. Please try again shortly.' });
             return;
         }
 
-        // 2. Query check for update
         const clientVersion = req.query.current_version || req.query.version || '';
         const cleanClient = cleanVersion(clientVersion);
 
-        // Resolve latest version from: GitHub Release > Admin Config > Telemetry Record
         let latestVersion = (ghRelease && ghRelease.version)
             || (config && config.latest_version_name)
-            || null;
-
-        if (!latestVersion) {
-            const telemetry = await db.getTelemetryRecords();
-            if (telemetry.length > 0 && telemetry[0].app_version) {
-                latestVersion = telemetry[0].app_version;
-            }
-        }
-
-        if (!latestVersion) {
-            latestVersion = cleanClient;
-        }
+            || cleanClient;
 
         latestVersion = cleanVersion(latestVersion);
 
-        // Administrator OTA Pause Override: Instantly halts all update popups
         if (config && config.pause_updates) {
             res.status(200).json({
                 has_update: false,
@@ -225,27 +208,33 @@ module.exports = async function handler(req, res) {
         const hasUpdate = isNewerVersion(latestVersion, cleanClient);
 
         let downloadUrl = null;
+        let expectedSha256 = null;
         let releaseNotes = config.broadcast_notice || 'You are running the latest version.';
 
         if (hasUpdate) {
-            if (ghRelease && ghRelease.browserDownloadUrl && isValidOtaUrl(ghRelease.browserDownloadUrl)) {
+            if (
+                ghRelease &&
+                ghRelease.browserDownloadUrl &&
+                !isSelfOtaLoopUrl(ghRelease.browserDownloadUrl) &&
+                isValidOtaUrl(ghRelease.browserDownloadUrl)
+            ) {
                 downloadUrl = ghRelease.browserDownloadUrl;
-            } else if (config.download_url && config.download_url.trim().length > 0 && !config.download_url.includes('downloads/LloydAttendance-latest.apk')) {
-                let dl = config.download_url.trim();
+                // Never pair a live GitHub release URL with potentially stale config.sha256.
+                expectedSha256 = ghRelease.sha256 || null;
+            } else if (!ghRelease && config.download_url && !isSelfOtaLoopUrl(config.download_url)) {
+                const dl = config.download_url.trim();
                 const resolved = (dl.startsWith('http://') || dl.startsWith('https://'))
                     ? dl
                     : `${baseUrl}/${dl.replace(/^\/+/, '')}`;
-                if (isValidOtaUrl(resolved, host)) {
+                if (isValidOtaUrl(resolved)) {
                     downloadUrl = resolved;
+                    expectedSha256 = normalizeSha256(config?.sha256) || null;
                 }
-            }
-            if (!downloadUrl) {
-                downloadUrl = `${baseUrl}/downloads/LloydAttendance-latest.apk`;
             }
 
             releaseNotes = (ghRelease && ghRelease.notes)
                 || config.broadcast_notice
-                || `Lloyd Attendance v${latestVersion} is now available with updated stability and features.`;
+                || `Lloyd Attendance v${latestVersion} is now available.`;
         }
 
         res.status(200).json({
@@ -254,19 +243,20 @@ module.exports = async function handler(req, res) {
             current_version: cleanClient.length > 0 ? cleanClient : latestVersion,
             download_url: downloadUrl,
             release_notes: releaseNotes,
-            sha256: hasUpdate ? (ghRelease?.sha256 || config?.sha256 || null) : null,
+            sha256: hasUpdate ? expectedSha256 : null,
             source: ghRelease ? 'github_releases' : 'fleet_governance'
         });
     } catch (err) {
         console.error('[API/OTA] Handler error:', err);
-        res.status(200).json({
+        res.status(503).json({
+            error: 'Update service temporarily unavailable.',
             has_update: false,
-            latest_version: cleanVersion(req.query.current_version || ''),
-            current_version: cleanVersion(req.query.current_version || ''),
             download_url: null,
-            release_notes: 'Update check completed.',
             sha256: null,
-            source: 'error_fallback'
+            source: 'service_unavailable'
         });
     }
 };
+
+module.exports.isValidOtaUrl = isValidOtaUrl;
+module.exports.isNewerVersion = isNewerVersion;

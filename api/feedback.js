@@ -13,6 +13,7 @@
 const crypto = require('crypto');
 const db = require('./lib/db');
 const { verifyAdminAuth } = require('./lib/auth');
+const { getClientIp, checkRateLimit } = require('./lib/rate-limit');
 
 function setCors(res) {
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -26,6 +27,8 @@ function setCors(res) {
 const ALLOWED_CATEGORIES = ['general', 'bug', 'feature', 'attendance', 'marks', 'ui', 'other'];
 const ALLOWED_STATUSES   = ['new', 'read', 'actioned', 'closed'];
 const MAX_MESSAGE_LEN    = 2000;
+const MAX_FEEDBACK_ENTRIES = 500;
+const FEEDBACK_RATE_MS = 15_000;
 
 function sanitize(str, maxLen = 500) {
     if (typeof str !== 'string') return '';
@@ -45,8 +48,29 @@ module.exports = async function handler(req, res) {
     try {
         // ── POST: Student submits feedback ────────────────────────────────────
         if (req.method === 'POST') {
+            const rl = await checkRateLimit(`fb:${getClientIp(req)}`, {
+                maxHits: 1,
+                windowMs: FEEDBACK_RATE_MS,
+            });
+            if (!rl.allowed) {
+                res.setHeader('Retry-After', String(rl.retryAfterSec));
+                res.status(429).json({ error: 'Please wait a moment before submitting more feedback.' });
+                return;
+            }
+            const globalRl = await checkRateLimit('fb_global', {
+                maxHits: 60,
+                windowMs: 60_000,
+            });
+            if (!globalRl.allowed) {
+                res.setHeader('Retry-After', String(globalRl.retryAfterSec));
+                res.status(429).json({ error: 'Feedback service is busy. Please try again shortly.' });
+                return;
+            }
             let body = req.body;
-            if (typeof body === 'string') { try { body = JSON.parse(body); } catch (_) {} }
+            if (typeof body === 'string') { try { body = JSON.parse(body); } catch (_) {
+                res.status(400).json({ error: 'Invalid JSON body' });
+                return;
+            } }
             body = body || {};
 
             const message = sanitize(body.message, MAX_MESSAGE_LEN);
@@ -68,9 +92,11 @@ module.exports = async function handler(req, res) {
                 resolved_at:   null
             };
 
-            const list = await db.getFeedbackRecords();
-            const nextList = [entry, ...list];
-            const saveResult = await db.saveFeedback(nextList);
+            const saveResult = await db.withFeedbackLock(async () => {
+                const list = await db.getFeedbackRecords();
+                const nextList = [entry, ...list].slice(0, MAX_FEEDBACK_ENTRIES);
+                return db.saveFeedback(nextList);
+            });
             if (!saveResult || !saveResult.ok) {
                 res.status(503).json({ error: saveResult?.error || 'Failed to persist feedback' });
                 return;
@@ -123,33 +149,37 @@ module.exports = async function handler(req, res) {
             if (typeof body === 'string') { try { body = JSON.parse(body); } catch (_) {} }
             body = body || {};
 
-            const list = await db.getFeedbackRecords();
-            const idx = list.findIndex(f => f.id === id);
-            if (idx === -1) {
+            const outcome = await db.withFeedbackLock(async () => {
+                const list = await db.getFeedbackRecords();
+                const idx = list.findIndex(f => f.id === id);
+                if (idx === -1) return { notFound: true };
+
+                const patch = {};
+                if (body.status && ALLOWED_STATUSES.includes(body.status)) {
+                    patch.status = body.status;
+                    if (body.status === 'closed' || body.status === 'actioned') {
+                        patch.resolved_at = new Date().toISOString();
+                    }
+                }
+                if (body.admin_notes !== undefined) {
+                    patch.admin_notes = sanitize(String(body.admin_notes || ''), MAX_MESSAGE_LEN);
+                }
+
+                const nextList = [...list];
+                nextList[idx] = { ...nextList[idx], ...patch };
+                const saveResult = await db.saveFeedback(nextList);
+                return { saveResult, updated: nextList[idx] };
+            });
+            if (outcome.notFound) {
                 res.status(404).json({ error: 'Feedback entry not found' });
                 return;
             }
-
-            const patch = {};
-            if (body.status && ALLOWED_STATUSES.includes(body.status)) {
-                patch.status = body.status;
-                if (body.status === 'closed' || body.status === 'actioned') {
-                    patch.resolved_at = new Date().toISOString();
-                }
-            }
-            if (body.admin_notes !== undefined) {
-                patch.admin_notes = sanitize(String(body.admin_notes || ''), MAX_MESSAGE_LEN);
-            }
-
-            const nextList = [...list];
-            nextList[idx] = { ...nextList[idx], ...patch };
-            const saveResult = await db.saveFeedback(nextList);
-            if (!saveResult || !saveResult.ok) {
-                res.status(503).json({ error: saveResult?.error || 'Failed to persist feedback update' });
+            if (!outcome.saveResult || !outcome.saveResult.ok) {
+                res.status(503).json({ error: outcome.saveResult?.error || 'Failed to persist feedback update' });
                 return;
             }
 
-            res.status(200).json({ success: true, feedback: nextList[idx] });
+            res.status(200).json({ success: true, feedback: outcome.updated });
             return;
         }
 
@@ -166,22 +196,26 @@ module.exports = async function handler(req, res) {
                 return;
             }
 
-            const list = await db.getFeedbackRecords();
-            const idx = list.findIndex(f => f.id === id);
-            if (idx === -1) {
+            const outcome = await db.withFeedbackLock(async () => {
+                const list = await db.getFeedbackRecords();
+                const idx = list.findIndex(f => f.id === id);
+                if (idx === -1) return { notFound: true };
+
+                const nextList = [...list];
+                const [deleted] = nextList.splice(idx, 1);
+                const saveResult = await db.saveFeedback(nextList);
+                return { saveResult, deleted };
+            });
+            if (outcome.notFound) {
                 res.status(404).json({ error: 'Feedback entry not found' });
                 return;
             }
-
-            const nextList = [...list];
-            const [deleted] = nextList.splice(idx, 1);
-            const saveResult = await db.saveFeedback(nextList);
-            if (!saveResult || !saveResult.ok) {
-                res.status(503).json({ error: saveResult?.error || 'Failed to persist feedback deletion' });
+            if (!outcome.saveResult || !outcome.saveResult.ok) {
+                res.status(503).json({ error: outcome.saveResult?.error || 'Failed to persist feedback deletion' });
                 return;
             }
 
-            res.status(200).json({ success: true, deleted: deleted.id });
+            res.status(200).json({ success: true, deleted: outcome.deleted.id });
             return;
         }
 

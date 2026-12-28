@@ -5,6 +5,10 @@
  */
 
 const { verifyAdminAuth, issueToken, isValidSession } = require('./lib/auth');
+const { getClientIp, checkRateLimit } = require('./lib/rate-limit');
+
+const AUTH_MAX_ATTEMPTS = 12;
+const AUTH_WINDOW_MS = 15 * 60 * 1000;
 
 function setCors(res) {
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -27,13 +31,32 @@ module.exports = async function handler(req, res) {
     }
 
     try {
+        const ip = getClientIp(req);
+        const rl = await checkRateLimit(`auth:${ip}`, {
+            maxHits: AUTH_MAX_ATTEMPTS,
+            windowMs: AUTH_WINDOW_MS,
+            failClosed: true,
+        });
+        if (rl.unavailable) {
+            res.status(503).json({ error: 'Authentication service temporarily unavailable' });
+            return;
+        }
+        if (!rl.allowed) {
+            res.setHeader('Retry-After', String(rl.retryAfterSec));
+            res.status(429).json({ error: 'Too many authentication attempts. Please try again later.' });
+            return;
+        }
+
         let body = req.body;
         if (typeof body === 'string') {
-            try { body = JSON.parse(body); } catch (_) {}
+            try { body = JSON.parse(body); } catch (_) {
+                res.status(400).json({ error: 'Invalid JSON body' });
+                return;
+            }
         }
         body = body || {};
 
-        if (verifyAdminAuth(req, body)) {
+        if (verifyAdminAuth(req, body, { allowBodyPassword: true })) {
             const token = issueToken();
             res.status(200).json({
                 success: true,

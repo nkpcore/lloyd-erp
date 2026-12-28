@@ -1,114 +1,38 @@
-# Lloyd Student Application Architecture Specification
+# Lloyd ERP v2.0.0 — Architecture
 
-## 1. Architectural Philosophy
+## Overview
 
-The Lloyd Student Application is architected around four core pillars:
-1. **Real Data First**: The application strictly interfaces with authentic ERP services. No fake or placeholder data is ever injected into the domain or presentation layers.
-2. **Offline-First & Zero Latency**: Classroom cellular conditions are often unreliable. The user interface must paint in under 30 milliseconds from local disk cache upon launch, reconciling silently against the network.
-3. **Unidirectional Data Flow**: Data flows predictably from upstream remote endpoints through a unified repository layer into domain engines, producing immutable UI state models.
-4. **Security by Default**: Credentials, tokens, and academic records are treated as sensitive assets, utilizing Android Keystore encryption and strict token lifecycle rotation.
+Lloyd ERP v2.0.0 is a multi-surface student attendance companion unified around a single **Material 3 Expressive** warm token system (`Honey Bronze #F6BD60`, `Linen #F7EDE2`, `Cotton Rose #F5CAC3`, `Muted Teal #84A59D`, `Light Coral #F28482`) and a shared golden math contract (`tests/golden/attendance_math_vectors.json`).
 
----
+## Mobile (`flutter_app/`)
 
-## 2. High-Level Architecture Diagram
+Layered MVVM + Repository architecture:
 
-```text
-                           Lloyd ERP Server
-                       (https://erp.lloydcollege.in)
-                                   │
-                                   ▼
-                       ┌───────────────────────┐
-                       │     Networking Layer  │
-                       │     (ErpApiClient)    │
-                       │  - OkHttp3 Pool       │
-                       │  - Auth Interceptor   │
-                       └───────────┬───────────┘
-                                   │
-                                   ▼
-                       ┌───────────────────────┐
-                       │   Repository Layer    │
-                       │(AttendanceRepository) │
-                       └─────┬───────────┬─────┘
-                             │           │
-              ┌──────────────┘           └──────────────┐
-              ▼                                         ▼
-   ┌───────────────────────┐               ┌───────────────────────┐
-   │    Local Persistence  │               │     Domain Layer      │
-   │  - AppPreferences     │               │  - AttendanceCalc     │
-   │  - EncryptedStore     │               │  - BunkAdvisor        │
-   │  - JSON/DB Cache      │               │  - ScheduleEngine     │
-   └───────────────────────┘               └───────────┬───────────┘
-                                                       │
-                                                       ▼
-                                           ┌───────────────────────┐
-                                           │    UI State Model     │
-                                           │  - DashboardState     │
-                                           │  - ScheduleState      │
-                                           │  - LogsState          │
-                                           └───────────┬───────────┘
-                                                       │
-                       ┌───────────────────────────────┼───────────────────────────────┐
-                       │                               │                               │
-                       ▼                               ▼                               ▼
-             ┌──────────────────┐            ┌──────────────────┐            ┌──────────────────┐
-             │   MainActivity   │            │ AttendanceWidget │            │Dynamic Island OS │
-             │  (MD3 Expressive)│            │ (RemoteViews)    │            │(NotificationMgr) │
-             └──────────────────┘            └──────────────────┘            └──────────────────┘
-```
+- **`lib/domain/`** — Pure Dart immutable models & use cases (`AttendanceCalculator`, `BunkAdvisor`, `SimulationEngine`, `AttendanceChangeDetector`, `AttendanceReconciler`). Zero plugin or UI imports.
+- **`lib/data/database/`** — Drift SQLite (`lloyd_attendance_v2`) running in **WAL mode** with `busy_timeout = 5000` and `shareAcrossIsolates: true`. Houses `attendance_logs`, `monthly_stats`, `weekly_periods`, FIFO-evicted `seen_attendance_ids` (10k cap ordered by `recorded_at_ms`), `notification_events` (50 cap), and `app_metadata`.
+- **`lib/data/services/`** — Stateless boundary wrappers:
+  - `ErpApiService` (Dio, strictly the **11 live ERP endpoints**, ETag `304`, client-side BOLA checks, exact-match Wi-Fi credentials, non-network parse errors preserve tokens).
+  - `AuthLockService` (delegates to Android Kotlin `Mutex` channel `com.lloyd.attendance/auth_lock` to prevent concurrent UI vs. `WorkManager` refresh-token rotation races).
+  - `SecureVaultService` (`flutter_secure_storage` v11 custom ciphers via `storageNamespace: 'lloyd_v2_secure_vault'`; recovers gracefully from Keystore corruption while preserving `device_id`).
+  - `LegacyMigrationService` (one-time crash-safe bridge from Kotlin v1.0.x `SharedPreferences` + Keystore; prioritizes `telemetry_device_uuid` for ban continuity; wipes plaintext prefs only after verified writes).
+  - `FleetApiService` & `OtaPlatformService` (prefers cached `/api/ota`, falls back to GitHub Releases with `digest`/`.sha256`, enforces mandatory SHA-256 + parsed HTTPS allowlist + dynamic signer cert pinning).
+  - `SyllabusAssetService` (`pdfrx` native PDF viewer, null-safe JSON parsing, atomic `cache/syllabus/` extraction).
+  - `ReceiptPrintService` (direct PDF streaming via `printing`, HTML sanitization + 15s timeout).
+  - `NotificationService` & `BackgroundSyncService` (`lloyd_attendance_periodic_sync`, 60 min / 15 min flex, `cancelByUniqueName` only, private visibility, deep-link into `/calendar`).
+  - `WidgetSyncService` (`home_widget` snapshot pushed to `AttendanceWidgetProvider`).
+- **`lib/ui/`** — Riverpod + `go_router` (`StatefulShellRoute.indexedStack`, 4 tabs: `Dashboard`, `Calendar`, `Services`, `Profile`). Standalone Daily Logs page is replaced by `CalendarView` (month heatmap + timeline + cross-semester search/filter sheet). Dashboard 3-dot dropdown is replaced by `QuickActionsSheet`.
 
----
+## Native Android Host (`flutter_app/android/`)
 
-## 3. Layer Breakdown & Responsibilities
+- Preserves `applicationId = "com.lloyd.attendance"` and `release.jks` (signing passwords injected via env vars or untracked `key.properties`).
+- `file_paths.xml` exposes only `cache/updates/` and `cache/syllabus/`.
+- `data_extraction_rules.xml` blocks cloud backup & device transfer alongside `android:allowBackup="false"`.
+- `AttendanceWidgetProvider` is exported strictly for `APPWIDGET_UPDATE`; manual refresh runs through unexported signature-protected `AttendanceWidgetRefreshReceiver`.
+- Legacy Kotlin/Compose app is archived on local branch `legacy-kotlin-v1`.
 
-### 3.1 Networking Layer (`com.lloyd.attendance.api`)
-- **`ErpApiClient`**: Handles HTTP/TLS connectivity using OkHttp3 with a static connection pool (`ConnectionPool(10, 5, TimeUnit.MINUTES)`).
-- **Authentication Handling**: Performs JWT token exchange and transparent token refresh via `/auth/refresh`. Mutex synchronization prevents parallel requests from triggering redundant re-auth handshakes.
-- **DTOs (`Models`)**: Pure data classes strictly representing the ERP request and response schema.
+## Web & Backend Surfaces
 
-### 3.2 Repository Layer (`com.lloyd.attendance.repository`)
-- Acts as the single source of truth for the entire application (UI, Widgets, Background Workers).
-- Enforces the **Cache-Then-Network** pattern:
-  1. Instantly emits cached data from disk to UI consumers.
-  2. Dispatches an asynchronous network fetch with a 5-second connection timeout.
-  3. Upon network arrival, updates local storage and notifies subscribers with fresh state.
-  4. If network fails or times out, transitions connection state to `OFFLINE` while preserving complete UI interactivity.
-
-### 3.3 Domain Layer (`com.lloyd.attendance.domain`)
-- **Framework Independence**: Pure Java/Kotlin classes containing zero Android SDK dependencies.
-- **`AttendanceCalculator`**: Computes accurate percentages, rounding to one decimal place, guarding against division-by-zero.
-- **`BunkAdvisor`**: Implements college-compliant attendance policy mathematics:
-  - Minimum mandatory threshold: $75.0\%$
-  - Computes exact lectures that can be missed before falling below threshold.
-  - Computes exact consecutive lectures required to recover from a shortage.
-- **`ScheduleEngine`**: Evaluates the student's timetable routine against current wall-clock time to identify:
-  - Current active class (with remaining time in minutes).
-  - Next upcoming teaching period.
-  - Excludes breaks, lunches, and non-teaching slots from class count metrics.
-
-### 3.4 Presentation Layer (`com.lloyd.attendance.ui`)
-- **`MainActivity`**: Material Design 3 Expressive 4-tab interface:
-  - Tab 1: Hero Dashboard & Live Classroom Glance
-  - Tab 2: Dynamic Timetable & Period Timeline
-  - Tab 3: Attendance History with Multi-criteria Filter & Keyword Search
-  - Tab 4: Interactive Goal Simulator (75%, 80%, 85%, 90% targets) & Subject Analytics
-- **`LoginActivity`**: Secure, minimalist credential screen with Keystore token handling and biometric convenience.
-- **`dialog_subject_details.xml`**: Bottom sheet modal providing deep inspection into individual subject requirements and historical class sessions.
-
-### 3.5 OS Integration Layer (`com.lloyd.attendance.widget`)
-- **`AttendanceWidgetProvider`**: RemoteViews app widget rendering attendance metrics, live class context, and an on-demand refresh trigger.
-- **`NotificationHelper`**: Custom Heads-Up Notification layout mimicking Apple Dynamic Island aesthetics to alert the student when attendance is recorded by faculty.
-- **`AttendanceSyncWorker`**: WorkManager periodic sync job running in the background under network constraints.
-
----
-
-## 4. Cross-Cutting Concerns
-
-### 4.1 Error Handling & Resilience
-- Errors are categorized as:
-  - `NetworkException` (Timeout, DNS failure, offline): Silent fallback to cached data with "Offline" status tag.
-  - `AuthException` (HTTP 401 unresolvable): Clean session expiration routing to LoginActivity.
-  - `ServerException` (HTTP 500, 502): Informative user feedback without crashes or data wiping.
-
-### 4.2 Offline Cache Integrity
-- Disk storage is validated upon every read.
-- Corrupted or partial payloads are safely caught and reset without crashing the application.
+- **`web-src/` → `web/`**: Vite + TypeScript Student PWA (`/`, SPA fallback for `/calendar`, `/simulator`, `/profile`) and live `/download` APK landing page backed by `/api/ota`.
+- **`web/admin/` (`/admin`)**: Fleet admin console with light/dark warm M3 toggle and delegated event listeners (zero inline `onclick=` handlers).
+- **`api/*.js` & `server.js`**: Vercel serverless API + local server. Atomic ban mutations use Redis Sets (`SADD`/`SREM`) mirrored into `lloyd_fleet_config`. `ADMIN_PASSWORD` is mandatory in production (`VERCEL` or `NODE_ENV=production`).
+- **`LloydWidget.scriptable.js`**: Keychain-only interactive sign-in, `/auth/refresh` support, real HTTP `401` handling, dynamic light/dark warm M3 palette.

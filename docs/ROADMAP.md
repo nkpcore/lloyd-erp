@@ -1,117 +1,31 @@
-# Lloyd ERP Engineering Roadmap (Production Kotlin & Jetpack Compose Overhaul)
+# Lloyd ERP Engineering Roadmap
 
-This roadmap outlines the phased transformation of the Lloyd Student application into an enterprise-grade, offline-first, real-data student operating system powered by **Kotlin** and **Jetpack Compose with Material Design 3 Expressive**.
+## v1.0.x (Archived)
+- Legacy Kotlin + Jetpack Compose Android app (`v1.0.47`, `versionCode` 77) is preserved locally on branch `legacy-kotlin-v1` (commit `05e6b19`).
 
----
+## v2.0.0 (Implemented Locally — Pending Release Signing & On-Device Cutover)
 
-## 12-Phase Master Schedule
+### Completed Across Surfaces
+- **Flutter Mobile (`flutter_app/`, Flutter 3.50.4 / Dart 3.14.4)**:
+  - Layered UI/Domain/Data architecture using Riverpod 3.5, `go_router` 18.2, Drift 2.36 (SQLite WAL), Dio 5.11, `flutter_secure_storage` 11.2, `local_auth` 3.0, `pdfrx` 3.9, `printing` 6.0, `workmanager` 0.10, `home_widget` 0.11, `flutter_local_notifications` 23.2.
+  - 4-tab navigation (`Dashboard`, `Calendar`, `Services`, `Profile`) replacing standalone Daily Logs with `CalendarView` and Dashboard dropdown with `QuickActionsSheet`.
+  - M3 Expressive warm palette (`#F6BD60`, `#F7EDE2`, `#F5CAC3`, `#84A59D`, `#F28482`) with `dynamicColor = false` across light & dark themes.
+  - Shared golden math vectors (`tests/golden/attendance_math_vectors.json`) passing in both Dart and PWA test suites.
+  - Local `lloyd_auth_lock` FlutterPlugin sharing the Kotlin refresh-token mutex across both `MainActivity` and headless WorkManager engines, replying on `Dispatchers.Main`.
+  - Hardened Keystore/SharedPreferences split so Keystore resets cannot rotate `canonical_device_id` or bypass App Lock.
+  - DOM allowlist HTML sanitizer (`package:html`) for fee receipts, pre-connect redirect-validated OTA installer, and non-enumerating `/api/access-check` ban enforcement.
+- **Student PWA (`web-src/` → `web/`) & `/download`**:
+  - Vite + TypeScript source outputting `/` and `/download` with strict Service Worker bypasses, CSV formula neutralization, cross-tab `navigator.locks` token refresh, and zero stale static APKs.
+- **Web Admin (`web/admin/`)**:
+  - Warm M3 light/dark toggle, zero inline `onclick=` handlers, CSV formula neutralization, strict selected-origin auth header scoping (no cross-origin fallback), and WCAG AA contrast fixes.
+- **Fleet Backend (`api/*.js`, `server.js`), `vercel.json`, `LloydWidget.scriptable.js`, CI (`.github/workflows/android-build.yml`)**:
+  - Fail-closed admin auth (`ALLOW_DEV_DEFAULT_PASSWORD=1` opt-in for local dev only).
+  - Single authoritative persistence store in `api/lib/db.js`, atomic Redis Set bans (`SADD`/`SREM`), and shared `api/lib/ota-utils.js` validation.
+  - SHA-pinned GitHub Actions with JDK 21 for AGP 9.3.1 Lint & Robolectric, prerelease-aware release publishing, and `< 45 MB` APK gate.
 
-```mermaid
-gantt
-    title Master Engineering Overhaul Roadmap (Kotlin + Jetpack Compose)
-    dateFormat  YYYY-MM-DD
-    section Phase 1: Toolchain & Security Baseline
-    AGP 8.9+, Kotlin 2.x, Keystore SecureTokenStore        :p1, 2026-10-05, 3d
-    section Phase 2: Design System Foundation
-    M3 Expressive Tokens & Reusable Compose Components     :p2, after p1, 4d
-    section Phase 3: Pure Math Domain & Room Engine
-    Attendance Calculator, Multi-Target Planner & Room DB   :p3, after p2, 4d
-    section Phase 4: Dynamic Timetable Engine
-    Weekly Routine Mapping & Replace Static A-1             :p4, after p3, 3d
-    section Phase 5: Dashboard Screen Migration
-    Compose Dashboard, Skeletons & Active Hero Card        :p5, after p4, 4d
-    section Phase 6: Attendance History & Search
-    Compose Attendance Log, Subject Sheet & Flow Search    :p6, after p5, 4d
-    section Phase 7: Schedule Tab Migration
-    Compose Schedule, Routine Timeline & Empty States      :p7, after p6, 3d
-    section Phase 8: Planner & Simulator Migration
-    Compose Simulator (75/80/85/90%) & Recovery Engine     :p8, after p7, 3d
-    section Phase 9: Profile & Settings Migration
-    Compose Profile, Section Switcher & Trustworthy Export :p9, after p8, 3d
-    section Phase 10: Widgets & Notifications
-    AppWidget (Glance) & Vector Notification Channels      :p10, after p9, 3d
-    section Phase 11: Deprecate Legacy Java/XML UI
-    Purge XML Layouts & Legacy UI Controllers              :p11, after p10, 2d
-    section Phase 12: Android 16 Hardening & Verification
-    Edge-to-Edge, Background Work, Upgrade Tests & CI Gate :p12, after p11, 3d
-```
-
----
-
-## Phase Breakdown
-
-### Phase 1: Toolchain & Security Baseline
-- Upgrade build toolchain to AGP 8.9.x+ (supporting Android 16 / API 36), Kotlin 2.x, and official Kotlin Compose Compiler Gradle plugin (`org.jetbrains.kotlin.plugin.compose`).
-- Establish `SecureTokenStore` backed by hardware-backed Android Keystore (AES-256-GCM).
-- Permanently purge plaintext password persistence from all storage and models.
-- Clean up XML placeholders with neutral indicators (`--.-%`, `--`, `--`) for continuous safe compilation.
-
-### Phase 2: Core Design System (`core/designsystem/`)
-- Implement `LloydTheme.kt`, `Color.kt`, `Typography.kt`, `Shapes.kt`, `Spacing.kt`, and `Motion.kt`.
-- Build reusable M3 Expressive components:
-  - `AttendanceCard.kt`
-  - `ScheduleCard.kt`
-  - `SubjectCard.kt`
-  - `StatusBadge.kt`
-  - `Timeline.kt`
-  - `Skeleton.kt`
-  - `EmptyState.kt`
-  - `OfflineState.kt`
-- Integrate Google Material Symbols vector assets (zero emojis).
-
-### Phase 3: Domain Engine & Room Database
-- Build pure Kotlin domain models:
-  - `AttendanceSnapshot` (`NoData` vs `Recorded`)
-  - `AttendanceThreshold` (multi-target parameter: 75%, 80%, 85%, 90%)
-  - `AttendanceThresholdAnalysis`
-  - `AttendanceCalculator.kt` (pure mathematical optimization)
-  - `BunkAdvisor.kt` (human advisory policies)
-  - `SimulationEngine.kt` (interactive scenario projections)
-- Establish Room database, entities, DAOs, and reactive Kotlin `Flow` queries.
-- Build comprehensive JUnit 4 boundary test suite (`AttendanceCalculatorTest.kt`).
-
-### Phase 4: Dynamic Timetable Routine Engine
-- Explicitly replace hardcoded Section A-1 in `TimetableRepository.java` with Room-backed `TimetableRepository.kt`.
-- Ingest routine data from ERP `/student/me/weekly-attendance`.
-- Enforce strict section rule: if student profile section is unknown, display `"Schedule unavailable"`—never default to A-1.
-- Handle weekend, holiday, cancelled, and unmarked period states.
-
-### Phase 5: Dashboard Screen $\to$ Compose
-- Build `DashboardScreen.kt` and `DashboardViewModel.kt`.
-- Render live attendance donut progress, active period hero card, and quick attendance summary.
-- Integrated shimmer skeletons during network sync.
-
-### Phase 6: Attendance History & Search $\to$ Compose
-- Build `AttendanceScreen.kt` and `AttendanceViewModel.kt`.
-- Real-time search query filtering over Room DAO `Flow<List<AttendanceRecordEntity>>` by subject, faculty, status, and month.
-- Interactive M3 bottom sheet displaying course-specific breakdown, roadmap to target, and chronological class ledger.
-
-### Phase 7: Schedule Tab $\to$ Compose
-- Build `ScheduleScreen.kt` and `ScheduleViewModel.kt`.
-- Day picker, chronological routine timeline, room numbers, teacher names, and active countdown timers.
-- Dedicated empty states for holidays and weekends.
-
-### Phase 8: Planner & Simulator $\to$ Compose
-- Build `PlannerScreen.kt` and `PlannerViewModel.kt`.
-- Target percentage selector chips ($75\%$, $80\%$, $85\%$, $90\%$).
-- Interactive sliders for classes attended vs missed with real-time projected percentage and recovery advice.
-
-### Phase 9: Profile & Settings $\to$ Compose
-- Build `ProfileScreen.kt` and `ProfileViewModel.kt`.
-- Verified student profile details, section manager, and sync settings.
-- Trustworthy report sharing clearly separating official ERP records from on-device calculated projections.
-
-### Phase 10: System Features, Widgets & Notifications
-- Update AppWidget (Glance / RemoteViews) with domain models and null-safe periods.
-- Notification channels hardened with vector drawables and descriptive status headers (`MARKED PRESENT`, `MARKED ABSENT`).
-- WorkManager periodic sync with Android 16 standby bucket compliance.
-
-### Phase 11: Deprecate Legacy Java/XML UI
-- Remove `activity_main.xml`, `dialog_subject_details.xml`, and legacy Java UI controllers.
-- Transition `MainActivity` into a clean, modern Compose host activity (`ComponentActivity`).
-
-### Phase 12: Android 16 Hardening, Compose Tests & Upgrade Verification
-- Verify edge-to-edge window insets padding on Android 16.
-- Write Compose UI tests (`src/androidTest/`): `DashboardScreenTest`, `AttendanceScreenTest`, `ScheduleScreenTest`.
-- Execute migration safety tests: fresh installation and upgrade migration from legacy Java app.
-- Full verification gate: `./gradlew lintDebug testDebugUnitTest assembleDebug`.
+### Remaining Before Public Release & Legacy Cutover
+1. Supply release signing credentials (`flutter_app/android/key.properties` or `RELEASE_KEYSTORE_*` env vars) and build/verify the signed `arm64-v8a` release APK (`< 45 MB`, 16 KB page-size alignment).
+2. Run `:app:lintDebug` on JDK 21 (locally only JDK 17 is installed; CI is configured for JDK 21).
+3. Perform on-device Android in-place upgrade test (`v1.0.47` → `v2.0.0`, verifying `telemetry_device_uuid` migration, App Lock, Widget refresh, WorkManager sync, and OTA rollback safety).
+4. Build and test iOS target on macOS/Xcode when ready.
+5. Delete legacy top-level `android/` directory from `main` after steps 1–3 pass (preserved on `legacy-kotlin-v1`).

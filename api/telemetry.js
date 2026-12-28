@@ -5,6 +5,7 @@
 
 const db = require('./lib/db');
 const { verifyAdminAuth } = require('./lib/auth');
+const { getClientIp, checkRateLimit } = require('./lib/rate-limit');
 
 function setCors(res) {
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -23,6 +24,15 @@ module.exports = async function handler(req, res) {
     try {
         if (req.method === 'GET') {
             if (!verifyAdminAuth(req)) {
+                const rl = await checkRateLimit(`admin_fail:${getClientIp(req)}`, {
+                    maxHits: 12,
+                    windowMs: 15 * 60 * 1000,
+                });
+                if (!rl.allowed) {
+                    res.setHeader('Retry-After', String(rl.retryAfterSec));
+                    res.status(429).json({ error: 'Too many failed authorization attempts.' });
+                    return;
+                }
                 res.status(401).json({ error: 'Unauthorized: Admin access required' });
                 return;
             }
@@ -32,9 +42,22 @@ module.exports = async function handler(req, res) {
         }
 
         if (req.method === 'POST') {
+            const ipRl = await checkRateLimit(`tel_ip:${getClientIp(req)}`, {
+                maxHits: 30,
+                windowMs: 60 * 1000,
+            });
+            if (!ipRl.allowed) {
+                res.setHeader('Retry-After', String(ipRl.retryAfterSec));
+                res.status(429).json({ error: 'Too many telemetry requests. Retry shortly.' });
+                return;
+            }
+
             let body = req.body;
             if (typeof body === 'string') {
-                try { body = JSON.parse(body); } catch (_) {}
+                try { body = JSON.parse(body); } catch (_) {
+                    res.status(400).json({ error: 'Invalid JSON body' });
+                    return;
+                }
             }
             body = body || {};
 
@@ -43,13 +66,21 @@ module.exports = async function handler(req, res) {
                 return;
             }
 
-            // Phase 1.4: Strict schema allowlist — drop unknown properties, sanitize strings
+            // Strict privacy-safe operational allowlist — never accepts passwords, tokens, marks, fees, email, phone, or attendance %.
             const ALLOWED_TELEMETRY_KEYS = [
                 'device_id', 'student_id', 'student_name',
                 'app_version', 'version_code',
                 'app_version_code', 'app_version_name',
-                'os_version', 'device_model', 'timestamp', 'is_test'
+                'os_version', 'device_model', 'timestamp', 'is_test',
+                'section', 'semester', 'attendance_goal',
+                'home_layout', 'theme_mode', 'palette_id',
+                'app_lock_enabled', 'notifications_enabled', 'widget_enabled',
+                'sdk_int', 'abi', 'install_source',
+                'last_sync_ok', 'sync_error_count',
             ];
+            const ALLOWED_LAYOUTS = new Set(['editorial', 'minimal', 'dial', 'focus']);
+            const ALLOWED_THEMES = new Set(['light', 'dark', 'system']);
+            const ALLOWED_SOURCES = new Set(['self_ota', 'manual', 'play_store', 'unknown']);
             const MAX_STR_LEN = 128;
             const sanitized = {};
             for (const key of ALLOWED_TELEMETRY_KEYS) {
@@ -58,8 +89,33 @@ module.exports = async function handler(req, res) {
                 if (typeof val === 'string') {
                     sanitized[key] = val.trim().replace(/[\x00-\x1F\x7F]/g, '').slice(0, MAX_STR_LEN);
                 } else if (typeof val === 'number' || typeof val === 'boolean') {
+                    if (typeof val === 'number' && !Number.isFinite(val)) continue;
                     sanitized[key] = val;
                 }
+            }
+            if (sanitized.attendance_goal !== undefined) {
+                const g = Math.round(Number(sanitized.attendance_goal));
+                if (Number.isFinite(g) && g >= 0 && g <= 100) sanitized.attendance_goal = g;
+                else delete sanitized.attendance_goal;
+            }
+            if (sanitized.sdk_int !== undefined) {
+                const s = Math.round(Number(sanitized.sdk_int));
+                if (Number.isFinite(s) && s >= 21 && s <= 50) sanitized.sdk_int = s;
+                else delete sanitized.sdk_int;
+            }
+            if (sanitized.sync_error_count !== undefined) {
+                const e = Math.round(Number(sanitized.sync_error_count));
+                if (Number.isFinite(e) && e >= 0 && e <= 10000) sanitized.sync_error_count = e;
+                else delete sanitized.sync_error_count;
+            }
+            if (sanitized.home_layout !== undefined && !ALLOWED_LAYOUTS.has(sanitized.home_layout)) {
+                delete sanitized.home_layout;
+            }
+            if (sanitized.theme_mode !== undefined && !ALLOWED_THEMES.has(sanitized.theme_mode)) {
+                delete sanitized.theme_mode;
+            }
+            if (sanitized.install_source !== undefined && !ALLOWED_SOURCES.has(sanitized.install_source)) {
+                delete sanitized.install_source;
             }
 
             if (body.is_test === true) {
@@ -85,6 +141,29 @@ module.exports = async function handler(req, res) {
             if (!sanitized.device_id) {
                 res.status(400).json({ error: 'device_id must be a non-empty string' });
                 return;
+            }
+
+            const devRl = await checkRateLimit(`tel_dev:${sanitized.device_id.toLowerCase()}`, {
+                maxHits: 1,
+                windowMs: 30 * 1000,
+            });
+            if (!devRl.allowed) {
+                res.setHeader('Retry-After', String(devRl.retryAfterSec));
+                res.status(429).json({ error: 'Too many requests for this device. Retry after 30s.' });
+                return;
+            }
+
+            // Never accept future or malformed timestamps from untrusted clients.
+            const nowMs = Date.now();
+            if (sanitized.timestamp) {
+                const parsedTs = Date.parse(sanitized.timestamp);
+                if (!Number.isFinite(parsedTs) || parsedTs > nowMs + 300_000) {
+                    sanitized.timestamp = new Date(nowMs).toISOString();
+                } else {
+                    sanitized.timestamp = new Date(parsedTs).toISOString();
+                }
+            } else {
+                sanitized.timestamp = new Date(nowMs).toISOString();
             }
 
             const saveResult = await db.upsertTelemetryRecord(sanitized);
@@ -139,6 +218,6 @@ module.exports = async function handler(req, res) {
         res.status(405).json({ error: 'Method not allowed' });
     } catch (err) {
         console.error('[API/TELEMETRY] Handler error:', err);
-        res.status(500).json({ error: err.message });
+        res.status(500).json({ error: 'Internal server error' });
     }
 };

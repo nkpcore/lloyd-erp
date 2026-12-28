@@ -1,96 +1,55 @@
-# Lloyd ERP — Attendance Pro Max 🎓⚡
+# Lloyd ERP — Attendance Companion (v2.0.0)
 
-A modern, high-performance Android client and companion web admin portal built for students at Lloyd College (`erp.lloydcollege.in`). Completely modernized with **Kotlin**, **Jetpack Compose**, **Material 3 Expressive**, and an in-app **OTA GitHub Releases Updater**.
+Multi-surface student attendance companion for Lloyd College (`erp.lloydcollege.in`), unified on the warm **Material 3 Expressive** palette (Honey Bronze `#F6BD60`, Linen `#F7EDE2`, Cotton Rose `#F5CAC3`, Muted Teal `#84A59D`, Light Coral `#F28482`) with full light and dark themes.
 
-![Android](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat&logo=android&logoColor=white)
-![UI/UX](https://img.shields.io/badge/Design-Material%203%20Expressive-F6BD60?style=flat)
-![Language](https://img.shields.io/badge/Language-Kotlin%20%2B%20Compose-7F52FF?style=flat&logo=kotlin)
-![Security](https://img.shields.io/badge/Auth-Hardware%20Keystore%20Vault-10B981?style=flat)
+## Surfaces
 
----
+- **Mobile App (`flutter_app/`)** — Built with **Flutter 3.50.4 / Dart 3.14.4** (Android + iOS runner scaffold; Windows builds Android only, iOS requires macOS/Xcode).
+  - Riverpod + `go_router` + Drift (SQLite WAL) + Dio + `flutter_secure_storage` v11 + `local_auth` + `pdfrx` + `printing` + `workmanager` + `home_widget`.
+  - **4 tabs**: `Dashboard`, `Calendar` (replaces standalone Daily Logs with month heatmap, timeline, and cross-semester search/filter sheet), `Services`, `Profile`.
+  - Dashboard uses an M3 Expressive **Quick Actions** bottom sheet (no 3-dot dropdown).
+  - Thin native Kotlin host in `flutter_app/android/` handles the AppWidget, one-time legacy Keystore migration bridge (`com.lloyd.attendance/legacy_migration`), cross-isolate refresh-token mutex (`com.lloyd.attendance/auth_lock`), and hardened OTA installer (`com.lloyd.attendance/ota`).
+  - Legacy Kotlin/Compose app is archived on local branch `legacy-kotlin-v1`.
+- **Student PWA (`web-src/` → `web/`)** — Clean **Vite + TypeScript** source served at `/` (with SPA fallback for `/calendar`, `/simulator`, `/profile`).
+- **APK Download Page (`/download`)** — Live release metadata, direct GitHub Releases link, and SHA-256 copy button powered by `/api/ota` (zero stale static APKs).
+- **Web Admin Portal (`web/admin/`, `/admin`)** — Fleet telemetry, device/account revocation (atomic Redis Sets on Upstash REST & TCP Redis), governance config, feedback panel (delegated click handlers), and light/dark theme toggle.
+- **Fleet Backend (`api/*.js` & `server.js`)** — Serverless API + local governance server. `ADMIN_PASSWORD` is required in production (dev fallback disabled when `VERCEL` or `NODE_ENV=production`).
+- **iOS Scriptable Widget (`LloydWidget.scriptable.js`)** — Interactive Keychain-only sign-in (zero hardcoded passwords), refresh-token flow, and dynamic light/dark M3 colors.
 
-## 🎨 Material 3 Expressive Design System
+## Security & Zero Hardcoding
 
-The application features a warm designer aesthetic with `dynamicColor = false` to guarantee consistent brand identity across all Android 12+ and Android 16 devices:
+- Zero mock student IDs, names, sections, or hardcoded passwords.
+- Academic exports (text/CSV/receipt print) contain zero developer attribution.
+- Strict client-side BOLA checks on `/attendance/student` and exact-match identity checks on `/academic/internet-resources`.
+- Mandatory SHA-256 checksum + dynamic signing-cert pinning + strict parsed HTTPS URL allowlist for OTA updates.
+- `file_paths.xml` restricted strictly to `cache/updates/` and `cache/syllabus/`; `data_extraction_rules.xml` blocks cloud backup/device transfer.
+- Release signing credentials come exclusively from `RELEASE_KEYSTORE_*` env vars or untracked `flutter_app/android/key.properties` (see `flutter_app/android/key.properties.example`).
 
-- 🍯 **Honey Bronze** (`#F6BD60`) — Primary accent, hero badges, interactive toggles.
-- 🌾 **Linen** (`#F7EDE2`) — Crisp surface background, cards, text contrast.
-- 🌸 **Cotton Rose** (`#F5CAC3`) — Warning indicators, secondary accents.
-- 🌿 **Muted Teal** (`#84A59D`) — Safe attendance badges ($>75\%$), success toasts.
-- 🪸 **Light Coral** (`#F28482`) — Critical shortage alerts, danger indicators.
+## Development & Verification
 
----
-
-## ✨ Key Features
-
-### 1. 🧭 Streamlined 3-Tab Compose Navigation
-- **Attendance Tab**: Live summary gauge, dynamic bunk buffer cards, goal simulator, and detailed subject attendance list.
-- **Daily Logs Tab**: Comprehensive chronological lecture log with multi-criteria filtering (Status: All/Present/Absent; Month chips; Subject filters).
-- **Profile Tab**: Authenticated student credentials, Hardware Keystore vault status, student academic report export, live in-app OTA update card, and developer credits.
-
-### 2. 🔍 Subject & Faculty Deep-Dive
-- **Hero Progress Gauge**: Circular progress with dynamic color coding based on safe/danger thresholds.
-- **Bunk Advisor**: Real-time projection telling you exactly how many upcoming classes can be safely bunked or must be attended.
-- **Interactive What-If Simulator**: Live projection slider for planned attended and missed lectures.
-- **Faculty Ledger**: Teacher initials avatar, faculty name, and reverse-chronological lecture ledger for that subject.
-
-### 3. 🚀 In-App GitHub Releases OTA Updater
-- Automated background check querying `https://api.github.com/repos/nkpcore/lloyd-erp/releases/latest`.
-- Compares semantic versioning between installed runtime and GitHub releases.
-- Automated APK download and clean installation Intent via AndroidX `FileProvider` (`com.lloyd.attendance.fileprovider`).
-
-### 4. 📊 Student Fleet Telemetry & Web Admin Dashboard
-- **Telemetry Reporter**: Dispatches anonymous device metadata, app version, OS API runtime, and timestamp to administrative endpoints.
-- **Web Admin Dashboard** (`web/admin/`):
-  - Real-time fleet KPI metrics (Total Users, Active Today, Version Adoption, Modern OS Share).
-  - Version adoption bar distribution charts.
-  - Searchable and filterable student installation table.
-
-### 5. 🛡️ Strict Zero Hardcoding & Security Policy
-- **100% Real Live Data**: All student attendance, subject catalogs, lecture logs, and credentials strictly originate from authenticated ERP endpoints (`/api/auth/login`, `/api/student/me/monthly-attendance`, `/api/attendance/student`).
-- **Hardware Keystore Vault**: Encrypted credentials stored via AES-256-GCM.
-- **BOLA Protection**: `student_id` is locked to the authenticated user ID and cannot be arbitrarily overwritten.
-- **Clean Academic Exports**: Exported student reports (PDF / Text / CSV) are official academic documents free of watermarks or author injections.
-
----
-
-## 🛠️ Architecture & Tech Stack
-
-- **Platform**: Android (Target SDK 36 / Min SDK 26 / Android 14+ / Android 16 ready)
-- **UI Framework**: 100% Jetpack Compose with Material 3 Expressive
-- **State Management**: AndroidX `ViewModel`, `StateFlow`, Kotlin Coroutines
-- **Networking**: OkHttp 4.12 with connection pooling and Gzip compression
-- **Security**: AndroidX `security-crypto` (MasterKey Keystore)
-- **Background Sync**: Jetpack `WorkManager`
-- **Companion Web Portal**: Vanilla HTML5, CSS3 Tokens, and ES6+ in `web/admin/`
-
----
-
-## 🚀 Building & Testing
-
-### Prerequisites
-- Android SDK 34+ (Build-Tools 36.0.0)
-- Java JDK 17+
-- Gradle 8.10+
-
-### Run Unit Tests
 ```bash
-cd android
-./gradlew testDebugUnitTest
+# Shared Backend & Golden Vector Tests
+npm test
+node --check server.js LloydWidget.scriptable.js web/admin/app.js api/*.js api/lib/*.js
+python -m pytest tests/test_attendance_authorization.py
+
+# Student PWA & /download Page
+cd web-src
+npm ci && npm run typecheck && npm test && npm run build
+
+# Flutter App
+cd flutter_app
+flutter pub get
+dart run build_runner build
+flutter analyze
+flutter test
+flutter build apk --release --target-platform android-arm64
+
+# Android Native Host Unit Tests & Lint
+cd flutter_app/android
+./gradlew testDebugUnitTest lintDebug
 ```
 
-### Build Debug APK
-```bash
-cd android
-./gradlew assembleDebug
-```
-The output APK is generated at:
-`android/app/build/outputs/apk/debug/app-debug.apk`
-
 ---
 
-## 👨‍💻 Author & Attribution
-
-**Crafted by Nikhil Pandey**  
-Repository: [nkpcore/lloyd-erp](https://github.com/nkpcore/lloyd-erp)  
-License: MIT
+**Crafted by Nikhil Pandey** · License: MIT

@@ -1,591 +1,665 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="color-scheme" content="dark">
-    <meta name="theme-color" content="#0A0D1A">
-    <title>Lloyd ERP — Student Fleet & Telemetry Admin</title>
-    <link rel="icon" href="../favicon.svg" type="image/svg+xml">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" content="#F4F6F5" />
+  <title>Lloyd Attendance — Fleet Console</title>
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Schibsted+Grotesk:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-    <div class="sidebar-overlay" id="sidebarOverlay"></div>
-    <div class="app-layout">
-        <!-- Sidebar Navigation -->
-        <aside class="sidebar" id="sidebar">
-            <div class="sidebar-header-row">
-                <div class="brand">
-                    <div class="brand-emblem">
-                        <svg viewBox="0 0 256 256" fill="none" xmlns="http://www.w3.org/2000/svg">
-                            <rect width="256" height="256" rx="56" fill="#FFFFFF"/>
-                            <circle cx="158" cy="128" r="58" fill="#FF6B35"/>
-                            <circle cx="98" cy="128" r="52" fill="none" stroke="#111111" stroke-width="14"/>
-                        </svg>
-                    </div>
-                    <div class="brand-text">
-                        <h1>Lloyd ERP</h1>
-                        <span>Admin Fleet Portal</span>
-                    </div>
-                </div>
-                <button class="btn-close-sidebar" id="closeSidebarBtn" aria-label="Close menu">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-                </button>
-            </div>
+  <div class="drawer-backdrop" id="sidebarBackdrop"></div>
 
-            <nav class="nav-menu">
-                <a href="#overview" class="nav-item active">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
-                    <span>Overview</span>
-                </a>
-                <a href="#users" class="nav-item">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-                    <span>Student Fleet</span>
-                </a>
-                <a href="#governance" class="nav-item">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><circle cx="12" cy="11" r="3"/></svg>
-                    <span>Governance & Bans</span>
-                </a>
-                <a href="#releases" class="nav-item">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 16 12 12 8 16"/><line x1="12" y1="12" x2="12" y2="21"/><path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3"/><polyline points="16 16 12 12 8 16"/></svg>
-                    <span>OTA Releases</span>
-                </a>
-                <a href="#feedback" class="nav-item" id="feedbackNavLink">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-                    <span>Feedback <span class="nav-badge" id="feedbackBadge" style="display:none"></span></span>
-                </a>
-            </nav>
-
-            <div class="sidebar-footer">
-                <div class="credit-pill">
-                    <span>Crafted by</span>
-                    <strong>Nikhil Pandey</strong>
-                </div>
-            </div>
-        </aside>
-
-        <!-- Content Wrapper -->
-        <div class="content-wrapper">
-            <!-- Main Content Area -->
-            <main class="main-content" id="overview">
-            <!-- Mobile Sticky Top App Bar -->
-            <div class="mobile-top-bar">
-                <button class="mobile-menu-btn" id="mobileMenuToggle" aria-label="Open Navigation Menu">
-                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
-                </button>
-                <div class="mobile-brand">
-                    <span class="brand-title">Lloyd ERP</span>
-                    <span class="live-dot" id="mobileLiveDot"></span>
-                </div>
-                <div class="mobile-actions">
-                    <button class="mobile-icon-btn" id="mobileRefreshBtn" aria-label="Refresh Data" title="Refresh Telemetry">
-                        <svg class="refresh-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
-                    </button>
-                    <button class="mobile-icon-btn btn-lock" id="mobileLockBtn" aria-label="Lock Portal" title="Lock Admin Portal">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-                    </button>
-                </div>
-            </div>
-
-            <header class="top-nav">
-                <div class="page-title">
-                    <h2>Student Fleet Telemetry</h2>
-                    <p>Live active client distribution, version adoption, and dynamic device governance</p>
-                </div>
-                <div class="top-actions">
-                    <div class="sync-indicator" id="syncIndicator">
-                        <span class="live-dot" id="liveDot"></span>
-                        <span id="syncStatus">Connecting...</span>
-                    </div>
-                    <button class="btn btn-secondary" id="switchServerBtn" title="Switch between Local (localhost:8080) and Cloud (Vercel) server">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-                        <span id="serverLabel">Server: Auto</span>
-                    </button>
-                    <button class="btn btn-secondary" id="pingBtn" title="Dispatch test telemetry heartbeat to verify pipeline">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
-                        Test Ping
-                    </button>
-                    <button class="btn btn-secondary" id="configBtn" title="Manually specify custom API URL">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-                        API Server
-                    </button>
-                    <button class="btn btn-secondary" id="refreshBtn">
-                        <svg class="refresh-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
-                        Refresh Data
-                    </button>
-                    <button class="btn btn-secondary btn-lock" id="lockPortalBtn" title="Lock Admin Portal">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-                        <span>Lock</span>
-                    </button>
-                </div>
-            </header>
-
-            <!-- Global Maintenance Mode Live Status Banner -->
-            <div class="maintenance-alert-banner" id="maintenanceAlertBanner" style="display: none;">
-                <div class="maint-banner-content">
-                    <span class="maint-banner-icon">
-                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-                    </span>
-                    <div class="maint-banner-text">
-                        <strong>GLOBAL MAINTENANCE LOCKOUT IS ACTIVE</strong>
-                        <span>All student apps are currently blocked. Lockdown notice: <q id="maintBannerMsg">Maintenance active</q></span>
-                    </div>
-                </div>
-                <button class="btn btn-sm btn-action-success" id="deactivateMaintBtn">Deactivate Maintenance Mode</button>
-            </div>
-
-            <!-- In-App Updates Paused Banner -->
-            <div class="ota-paused-banner" id="otaPausedAlertBanner" style="display: none;">
-                <div class="ota-banner-content">
-                    <div class="ota-banner-icon-badge">
-                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
-                    </div>
-                    <div class="ota-banner-text">
-                        <strong>IN-APP OTA UPDATES ARE CURRENTLY PAUSED</strong>
-                        <span>Student devices will not receive update prompts, even if newer releases exist on GitHub.</span>
-                    </div>
-                </div>
-                <button class="btn btn-sm btn-action-success" id="resumeOtaBtn">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-                    <span>Resume Updates</span>
-                </button>
-            </div>
-
-            <!-- KPI Metric Cards Grid -->
-            <section class="kpi-grid">
-                <div class="kpi-card">
-                    <div class="kpi-label">TOTAL REGISTERED STUDENTS</div>
-                    <div class="kpi-value" id="totalUsers">—</div>
-                    <div class="kpi-subtext" id="totalUsersSub">Unique student devices tracked</div>
-                </div>
-                <div class="kpi-card">
-                    <div class="kpi-label">ACTIVE TODAY</div>
-                    <div class="kpi-value highlight-teal" id="activeToday">—</div>
-                    <div class="kpi-subtext">Students synced within 24 hours</div>
-                </div>
-                <div class="kpi-card">
-                    <div class="kpi-label">LATEST APP RELEASE</div>
-                    <div class="kpi-value highlight-bronze" id="latestVersion">—</div>
-                    <div class="kpi-subtext" id="adoptionRate">Calculating adoption...</div>
-                </div>
-                <div class="kpi-card">
-                    <div class="kpi-label">ANDROID 14 / 15 / 16 SHARE</div>
-                    <div class="kpi-value" id="osDominance">—</div>
-                    <div class="kpi-subtext">Modern runtime compatibility</div>
-                </div>
-                <div class="kpi-card">
-                    <div class="kpi-label">ACCESS RESTRICTIONS</div>
-                    <div class="kpi-value highlight-coral" id="restrictedCount">0</div>
-                    <div class="kpi-subtext" id="restrictedSub">Revoked devices & accounts</div>
-                </div>
-            </section>
-
-            <!-- Charts & Analytics Section -->
-            <section class="analytics-row" id="releases">
-                <div class="card chart-card">
-                    <div class="card-header">
-                        <h3>App Version Adoption Distribution</h3>
-                        <span class="badge">OTA Adoption</span>
-                    </div>
-                    <div class="version-bars" id="versionBars">
-                        <!-- Populated dynamically via JS -->
-                    </div>
-                </div>
-
-                <div class="card ota-card">
-                    <div class="card-header">
-                        <h3>In-App OTA Release Status</h3>
-                        <span class="badge badge-success">Live GitHub OTA Synced</span>
-                    </div>
-                    <div class="ota-details">
-                        <div class="ota-item">
-                            <span class="label">Repository:</span>
-                            <span class="val"><a href="https://github.com/nkpcore/lloyd-erp" target="_blank" rel="noopener">nkpcore/lloyd-erp</a></span>
-                        </div>
-                        <div class="ota-item">
-                            <span class="label">Target SDK:</span>
-                            <span class="val">Android 16 (API 36)</span>
-                        </div>
-                        <div class="ota-item">
-                            <span class="label">Security Baseline:</span>
-                            <span class="val">Hardware Keystore • BOLA Locked</span>
-                        </div>
-                        <div class="ota-item">
-                            <span class="label">UI Engine:</span>
-                            <span class="val">Jetpack Compose M3 Expressive</span>
-                        </div>
-                    </div>
-                </div>
-            </section>
-
-            <!-- Master Fleet Governance & Deprecation Control Panel -->
-            <section class="card governance-card" id="governance">
-                <div class="card-header">
-                    <div class="governance-title">
-                        <div class="governance-icon">
-                            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><circle cx="12" cy="11" r="3"/></svg>
-                        </div>
-                        <div>
-                            <h3>Fleet Access Control & Version Deprecation</h3>
-                            <p>Enforce minimum app versions, manage unilateral bans, and push live announcements</p>
-                        </div>
-                    </div>
-                    <div class="governance-actions">
-                        <button class="btn btn-primary" id="saveConfigBtn">
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
-                            Save & Deploy
-                        </button>
-                        <button class="btn btn-secondary" id="downloadConfigBtn">
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                            Export JSON
-                        </button>
-                        <button class="btn btn-secondary" id="copyConfigBtn">
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                            Copy JSON
-                        </button>
-                    </div>
-                </div>
-
-                <!-- Instant Fleet Broadcast Announcement Tool -->
-                <div class="broadcast-banner-tool">
-                    <div class="broadcast-tool-icon">
-                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
-                    </div>
-                    <div class="broadcast-tool-body">
-                        <div class="broadcast-tool-text">
-                            <strong>Instant Dashboard Broadcast:</strong>
-                            <span>Push announcement banner instantly to all student Compose home screens:</span>
-                        </div>
-                        <div class="broadcast-inputs">
-                            <input type="text" id="quickBroadcastInput" placeholder="Type notice to push (e.g. ERP maintenance scheduled for Sunday 2 AM)...">
-                            <button class="btn btn-primary" id="quickBroadcastBtn">
-                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
-                                <span>Push Notice</span>
-                            </button>
-                            <button class="btn btn-secondary" id="clearBroadcastBtn" title="Clear current broadcast notice">Clear Notice</button>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Direct Restriction Quick Tool -->
-                <div class="quick-ban-banner">
-                    <div class="quick-ban-text">
-                        <strong>
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align: text-bottom; margin-right: 4px;"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-                            Quick Manual Restriction:
-                        </strong>
-                        <span>Instantly revoke or restore access for any device or student account without waiting:</span>
-                    </div>
-                    <div class="quick-ban-inputs">
-                        <select id="quickBanType" class="select-filter">
-                            <option value="DEVICE">Device UUID</option>
-                            <option value="STUDENT">Student ID</option>
-                        </select>
-                        <input type="text" id="quickBanInput" placeholder="Enter ID or UUID...">
-                        <button class="btn btn-action-danger" id="quickBanBtn">
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>
-                            <span>Ban / Revoke</span>
-                        </button>
-                        <button class="btn btn-action-success" id="quickUnbanBtn">
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
-                            <span>Restore / Unban</span>
-                        </button>
-                    </div>
-                </div>
-
-                <!-- Active Bans Visual Manager (Interactive Chips) -->
-                <div class="active-bans-card">
-                    <div class="bans-grid">
-                        <div class="bans-column">
-                            <div class="bans-column-header">
-                                <h4>Revoked Devices (<span id="bannedDevCount">0</span>)</h4>
-                                <small>Hardware installations blocked by UUID</small>
-                            </div>
-                            <div class="chips-container" id="bannedDevChips">
-                                <span class="no-chips">No devices currently revoked.</span>
-                            </div>
-                        </div>
-                        <div class="bans-column">
-                            <div class="bans-column-header">
-                                <h4>Banned Student Accounts (<span id="bannedStudentCount">0</span>)</h4>
-                                <small>Accounts blocked from logging in across all devices</small>
-                            </div>
-                            <div class="chips-container" id="bannedStudentChips">
-                                <span class="no-chips">No student accounts currently banned.</span>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <div class="governance-grid">
-                    <div class="gov-field">
-                        <label for="cfgMinVersion">Minimum Allowed Version Code</label>
-                        <input type="number" id="cfgMinVersion" min="1" placeholder="e.g. 1">
-                        <small>Older app versions will be blocked and directed to update</small>
-                    </div>
-
-                    <div class="gov-field">
-                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-                            <label for="cfgLatestVersion" style="margin-bottom:0;">Latest Release Version (OTA Target)</label>
-                            <button class="btn-text-action" id="fetchGhBtn" title="Fetch latest release tag from GitHub">
-                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="vertical-align: text-bottom; margin-right: 3px;"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
-                                <span>Sync GitHub</span>
-                            </button>
-                        </div>
-                        <input type="text" id="cfgLatestVersion" placeholder="e.g. 1.0.15">
-                        <small>Target release version resolved during in-app OTA updates</small>
-                    </div>
-
-                    <div class="gov-field gov-field-full">
-                        <label for="cfgDownloadUrl">OTA Update Download URL (Optional Fallback)</label>
-                        <input type="text" id="cfgDownloadUrl" placeholder="Direct APK download URL (leave empty to use live GitHub release asset)">
-                        <small>Direct APK or GitHub release download link</small>
-                    </div>
-
-                    <div class="gov-field gov-field-full">
-                        <label for="cfgBroadcastNotice">Compose Broadcast Announcement</label>
-                        <input type="text" id="cfgBroadcastNotice" value="" placeholder="e.g. ERP maintenance scheduled for Sunday 2 AM.">
-                        <small>Pushed instantly to student Compose Dashboard banner</small>
-                    </div>
-
-                    <div class="gov-field gov-field-full">
-                        <label for="cfgMaintenanceMessage">Custom Maintenance Lockdown Notice</label>
-                        <input type="text" id="cfgMaintenanceMessage" placeholder="e.g. Lloyd ERP service is currently undergoing routine maintenance.">
-                        <small>Displayed on full-screen lockout to all students when maintenance mode is active</small>
-                    </div>
-
-                    <div class="gov-field-row gov-field-full ota-pause-control-box">
-                        <label class="toggle-label toggle-pause-ota">
-                            <input type="checkbox" id="cfgPauseUpdates">
-                            <span><strong>Pause In-App OTA Updates</strong> (Instantly stops update popups across all student devices)</span>
-                        </label>
-                    </div>
-
-                    <div class="gov-field-row gov-field-full">
-                        <label class="toggle-label">
-                            <input type="checkbox" id="cfgNotificationsEnabled" checked>
-                            <span><strong>Fleet Live Notifications</strong> (Remote kill-switch for background attendance alerts across student fleet)</span>
-                        </label>
-                    </div>
-
-                    <div class="gov-field-row gov-field-full">
-                        <label class="toggle-label">
-                            <input type="checkbox" id="cfgMaintenanceMode">
-                            <span>Enable Global Maintenance Mode (Block all students with lockout screen)</span>
-                        </label>
-                    </div>
-                </div>
-            </section>
-
-            <!-- Live Student Fleet Table & Cards -->
-            <section class="card table-card" id="users">
-                <div class="table-header">
-                    <div class="table-title">
-                        <h3>Active Student Installations</h3>
-                        <span class="counter" id="tableCount">(0 records)</span>
-                    </div>
-                    <div class="table-controls">
-                        <div class="search-box">
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                            <input type="text" id="searchInput" placeholder="Search by student, ID, or device...">
-                        </div>
-                        <select id="statusFilter" class="select-filter" aria-label="Status filter">
-                            <option value="ALL">All Statuses</option>
-                            <option value="ACTIVE">Active (Last 24h)</option>
-                            <option value="IDLE">Idle (>24h)</option>
-                            <option value="REVOKED_DEVICE">Revoked Devices</option>
-                            <option value="BANNED_STUDENT">Banned Accounts</option>
-                            <option value="OUTDATED">Outdated Version</option>
-                        </select>
-                        <select id="versionFilter" class="select-filter" aria-label="Version filter">
-                            <option value="ALL">All Versions</option>
-                        </select>
-                        <div class="view-mode-toggle" id="viewModeToggleGroup">
-                            <button class="btn-view-toggle active" id="tableViewBtn" title="Table View" aria-label="Table View">
-                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
-                            </button>
-                            <button class="btn-view-toggle" id="cardViewBtn" title="Cards View" aria-label="Cards View">
-                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
-                            </button>
-                        </div>
-                        <button class="btn btn-secondary" id="exportCsvBtn" title="Export current telemetry to CSV">
-                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                            Export CSV
-                        </button>
-                        <button class="btn btn-secondary" id="purgeTestsBtn" title="Clean up simulated test records">
-                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-                            Purge Tests
-                        </button>
-                    </div>
-                </div>
-
-                <div class="table-responsive" id="tableContainer">
-                    <table class="data-table" id="studentTable">
-                        <thead>
-                            <tr>
-                                <th class="sortable-th" data-sort="student_name">Student <span class="sort-icon" id="sort-student_name">↕</span></th>
-                                <th class="sortable-th" data-sort="student_id">Student ID <span class="sort-icon" id="sort-student_id">↕</span></th>
-                                <th class="sortable-th" data-sort="app_version">App Version <span class="sort-icon" id="sort-app_version">↕</span></th>
-                                <th>Device Model</th>
-                                <th>OS Runtime</th>
-                                <th class="sortable-th" data-sort="timestamp">Last Active <span class="sort-icon" id="sort-timestamp">↕</span></th>
-                                <th>Status</th>
-                                <th>Access Controls</th>
-                            </tr>
-                        </thead>
-                        <tbody id="tableBody">
-                            <tr>
-                                <td colspan="8" class="loading-cell">Loading telemetry stream...</td>
-                            </tr>
-                        </tbody>
-                    </table>
-                </div>
-
-                <!-- Mobile Responsive Card View -->
-                <div class="mobile-card-grid" id="studentCardGrid" style="display: none;">
-                    <!-- Dynamically populated student cards for mobile devices -->
-                </div>
-            </section>
-        </main>
-
-        <!-- ══════════════════════════════════════════════════════════════════ -->
-        <!-- Feedback Section                                                  -->
-        <!-- ══════════════════════════════════════════════════════════════════ -->
-        <section class="content-section" id="feedback">
-            <div class="section-header">
-                <div>
-                    <h2 class="section-title">Student Feedback</h2>
-                    <p class="section-subtitle">Direct feedback from the student fleet — stored securely on fleet server.</p>
-                </div>
-                <div style="display:flex;gap:8px;align-items:center;">
-                    <select id="fbStatusFilter" class="filter-select" style="min-width:110px;">
-                        <option value="">All</option>
-                        <option value="new">New</option>
-                        <option value="read">Read</option>
-                        <option value="actioned">Actioned</option>
-                        <option value="closed">Closed</option>
-                    </select>
-                    <select id="fbCategoryFilter" class="filter-select" style="min-width:110px;">
-                        <option value="">All Categories</option>
-                        <option value="general">General</option>
-                        <option value="bug">Bug</option>
-                        <option value="feature">Feature</option>
-                        <option value="attendance">Attendance</option>
-                        <option value="marks">Marks</option>
-                        <option value="ui">UI</option>
-                        <option value="other">Other</option>
-                    </select>
-                    <button class="btn btn-secondary" id="fbRefreshBtn" title="Refresh feedback" aria-label="Refresh feedback">
-                        <svg class="refresh-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
-                        Refresh
-                    </button>
-                </div>
-            </div>
-
-            <!-- Stats row -->
-            <div class="kpi-grid" style="margin-bottom:20px;">
-                <div class="kpi-card">
-                    <div class="kpi-label">Total</div>
-                    <div class="kpi-value" id="fbTotal">—</div>
-                </div>
-                <div class="kpi-card">
-                    <div class="kpi-label">New</div>
-                    <div class="kpi-value" id="fbNewCount" style="color:var(--accent)">—</div>
-                </div>
-                <div class="kpi-card">
-                    <div class="kpi-label">Actioned</div>
-                    <div class="kpi-value" id="fbActionedCount">—</div>
-                </div>
-                <div class="kpi-card">
-                    <div class="kpi-label">Closed</div>
-                    <div class="kpi-value" id="fbClosedCount">—</div>
-                </div>
-            </div>
-
-            <!-- Feedback list -->
-            <div class="card" style="padding:0;overflow:hidden;">
-                <div id="fbList" style="min-height:120px;">
-                    <div class="empty-state" id="fbEmpty" style="display:none;">
-                        <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-                        <p>No feedback yet</p>
-                    </div>
-                    <div id="fbCards"></div>
-                </div>
-            </div>
-
-            <!-- Feedback detail modal -->
-            <div id="fbModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:900;align-items:center;justify-content:center;">
-                <div class="card" style="max-width:560px;width:92%;max-height:90vh;overflow-y:auto;position:relative;padding:28px 24px 24px;">
-                    <button onclick="window.feedbackPanel.closeModal()" aria-label="Close modal" style="position:absolute;top:14px;right:14px;background:none;border:none;cursor:pointer;color:var(--text-muted);">
-                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-                    </button>
-                    <div id="fbModalContent"></div>
-                </div>
-            </div>
-        </section>
-    </div> <!-- /.content-wrapper -->
-</div> <!-- /.app-layout -->
-
-<!-- Admin Security Passkey Gate Overlay -->
-<div class="admin-auth-overlay" id="adminAuthOverlay" style="display: none;">
-    <div class="auth-card" id="authCard">
-        <div class="auth-brand">
-            <div class="brand-emblem">
-                <svg viewBox="0 0 256 256" fill="none" xmlns="http://www.w3.org/2000/svg">
-                    <rect width="256" height="256" rx="56" fill="#FFFFFF"/>
-                    <circle cx="158" cy="128" r="58" fill="#FF6B35"/>
-                    <circle cx="98" cy="128" r="52" fill="none" stroke="#111111" stroke-width="14"/>
-                </svg>
-            </div>
-            <h2>Lloyd Admin Portal</h2>
-            <p>Authentication required to manage student fleet, OTA updates, and security governance.</p>
+  <div class="shell">
+    <!-- Persistent Left Navigation Rail -->
+    <aside class="rail" id="sidebar" aria-label="Primary navigation">
+      <div class="rail-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 40 40" fill="none">
+            <rect width="40" height="40" rx="11" fill="currentColor" fill-opacity="0.08" />
+            <path d="M20 9a11 11 0 1 1-9.5 16.5" stroke="currentColor" stroke-width="3.6" stroke-linecap="round" />
+            <circle cx="29.5" cy="14" r="3.4" fill="var(--accent)" />
+          </svg>
         </div>
-        
-        <form id="adminAuthForm" class="auth-form">
-            <div class="auth-input-group">
-                <label for="adminPassInput">Admin Passkey</label>
-                <div class="password-wrapper">
-                    <input type="password" id="adminPassInput" placeholder="Enter admin password..." autocomplete="current-password" required>
-                    <button type="button" id="togglePassVisibility" class="btn-toggle-eye" title="Show or hide password" aria-label="Toggle password visibility">
-                        <span id="eyeIcon">
-                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-                        </span>
-                    </button>
-                </div>
-            </div>
-            
-            <div class="auth-error-msg" id="authErrorMsg" style="display: none;">
-                <div style="display: flex; align-items: center; gap: 8px;">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
-                    <span>Incorrect passkey. Access denied.</span>
-                </div>
-            </div>
-
-            <div class="auth-options">
-                <label class="remember-label">
-                    <input type="checkbox" id="rememberAdminPass" checked>
-                    <span>Stay signed in on this device</span>
-                </label>
-            </div>
-
-            <button type="submit" class="btn btn-primary btn-unlock" id="unlockPortalBtn">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>
-                <span>Unlock Admin Portal</span>
-            </button>
-        </form>
-
-        <div class="auth-footer-note">
-            <span>Fleet Governance Console • Authorized Staff Only</span>
+        <div class="brand-copy">
+          <strong>Lloyd Fleet</strong>
+          <span>Admin Console</span>
         </div>
+        <button type="button" class="icon-btn mobile-only" id="closeSidebarBtn" aria-label="Close navigation">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <nav class="rail-nav" id="railNav">
+        <button type="button" class="nav-link active" data-view="overview">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+          <span>Overview</span>
+        </button>
+        <button type="button" class="nav-link" data-view="fleet">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span>Users &amp; devices</span>
+          <span class="nav-count" id="navFleetCount">0</span>
+        </button>
+        <button type="button" class="nav-link" data-view="controls">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+          <span>App controls</span>
+        </button>
+        <button type="button" class="nav-link" data-view="restrictions">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <span>Restrictions</span>
+          <span class="nav-count nav-count-warn" id="navBanCount" hidden>0</span>
+        </button>
+        <button type="button" class="nav-link" data-view="feedback">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span>Feedback</span>
+          <span class="nav-count nav-count-accent" id="navFeedbackCount" hidden>0</span>
+        </button>
+        <button type="button" class="nav-link" data-view="system">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+          <span>System health</span>
+        </button>
+      </nav>
+
+      <div class="rail-footer">
+        <div class="rail-status">
+          <span class="status-dot" id="liveDot"></span>
+          <span id="syncStatus">Connecting…</span>
+        </div>
+        <div class="rail-credit">Crafted by <strong>Nikhil Pandey</strong></div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" class="icon-btn mobile-only" id="openSidebarBtn" aria-label="Open navigation">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <div>
+            <h1 id="viewTitle">Overview</h1>
+            <p class="topbar-sub" id="viewSubtitle">Live fleet health, version adoption, and privacy-safe device signals</p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button type="button" class="btn btn-quiet" id="serverChip" title="Switch API server">
+            <span class="chip-dot"></span>
+            <span id="serverLabel">Auto</span>
+          </button>
+          <button type="button" class="icon-btn" id="themeToggleBtn" aria-label="Toggle color theme" title="Toggle light/dark (T)">
+            <svg id="themeIcon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          </button>
+          <button type="button" class="btn btn-quiet" id="refreshBtn" title="Refresh all data (R)">
+            <svg class="spin-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>
+            <span class="hide-sm">Refresh</span>
+          </button>
+          <button type="button" class="btn btn-quiet" id="lockPortalBtn" title="Lock admin portal">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <span class="hide-sm">Lock</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Live Global Alert Banners -->
+      <div class="alert-strip alert-danger" id="maintenanceBanner" hidden>
+        <div>
+          <strong>Maintenance lockout is active</strong>
+          <span id="maintenanceBannerMsg">All student apps are currently showing the maintenance screen.</span>
+        </div>
+        <button type="button" class="btn btn-sm" id="deactivateMaintBtn">Turn off</button>
+      </div>
+
+      <div class="alert-strip alert-warn" id="otaPausedBanner" hidden>
+        <div>
+          <strong>OTA updates are paused</strong>
+          <span>Devices will not receive update prompts even when newer releases exist on GitHub.</span>
+        </div>
+        <button type="button" class="btn btn-sm" id="resumeOtaBtn">Resume updates</button>
+      </div>
+
+      <!-- ── 1. OVERVIEW ─────────────────────────────────────────────── -->
+      <section class="view active" id="view-overview">
+        <div class="kpi-strip">
+          <article class="kpi">
+            <span class="kpi-label">Registered devices</span>
+            <strong class="kpi-value" id="kpiTotal">—</strong>
+            <span class="kpi-meta" id="kpiTotalSub">Unique installations</span>
+          </article>
+          <article class="kpi">
+            <span class="kpi-label">Active (24h)</span>
+            <strong class="kpi-value tone-accent" id="kpiActive24">—</strong>
+            <span class="kpi-meta" id="kpiActive7">7-day: —</span>
+          </article>
+          <article class="kpi">
+            <span class="kpi-label">Latest release</span>
+            <strong class="kpi-value" id="kpiLatestVer">—</strong>
+            <span class="kpi-meta" id="kpiAdoption">Adoption: —</span>
+          </article>
+          <article class="kpi">
+            <span class="kpi-label">Sync health</span>
+            <strong class="kpi-value" id="kpiSyncHealth">—</strong>
+            <span class="kpi-meta" id="kpiSyncSub">Reported by v2.0 clients</span>
+          </article>
+          <article class="kpi">
+            <span class="kpi-label">Restricted</span>
+            <strong class="kpi-value tone-danger" id="kpiRestricted">0</strong>
+            <span class="kpi-meta" id="kpiRestrictedSub">Devices &amp; accounts</span>
+          </article>
+          <article class="kpi">
+            <span class="kpi-label">Unread feedback</span>
+            <strong class="kpi-value" id="kpiFeedbackNew">0</strong>
+            <span class="kpi-meta" id="kpiFeedbackTotal">Total: 0</span>
+          </article>
+        </div>
+
+        <div class="grid-2">
+          <article class="panel">
+            <div class="panel-head">
+              <h2>7-day heartbeat activity</h2>
+              <span class="pill" id="activitySummary">Last 7 days</span>
+            </div>
+            <div id="activityChart" class="chart-box"></div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-head">
+              <h2>Version adoption</h2>
+              <span class="pill">OTA rollup</span>
+            </div>
+            <div id="versionBars" class="bars-list"></div>
+          </article>
+        </div>
+
+        <div class="grid-3">
+          <article class="panel">
+            <div class="panel-head">
+              <h2>Android runtime</h2>
+              <span class="pill" id="modernOsShare">API 34+</span>
+            </div>
+            <div id="osBars" class="bars-list"></div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-head">
+              <h2>Home layouts (v2.0)</h2>
+              <span class="pill">UI telemetry</span>
+            </div>
+            <div id="layoutBars" class="bars-list"></div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-head">
+              <h2>Preferences &amp; security (v2.0)</h2>
+              <span class="pill">Opt-in signals</span>
+            </div>
+            <div id="prefsBreakdown" class="bars-list"></div>
+          </article>
+        </div>
+
+        <div class="grid-2">
+          <article class="panel">
+            <div class="panel-head">
+              <h2>Cohort / section split</h2>
+              <span class="pill">Privacy-safe</span>
+            </div>
+            <div id="sectionBars" class="bars-list"></div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-head">
+              <h2>Attendance goal distribution</h2>
+              <span class="pill" id="avgGoalPill">Avg —</span>
+            </div>
+            <div id="goalChart" class="chart-box chart-box-sm"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- ── 2. USERS & DEVICES ──────────────────────────────────────── -->
+      <section class="view" id="view-fleet">
+        <div class="panel">
+          <div class="toolbar">
+            <div class="search-field">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <input type="search" id="fleetSearch" placeholder="Search name, ID, UUID, model, section…  (press /)" autocomplete="off" />
+            </div>
+            <div class="toolbar-group">
+              <select id="statusFilter" class="select" aria-label="Filter by status">
+                <option value="ALL">All statuses</option>
+                <option value="ACTIVE">Active (24h)</option>
+                <option value="IDLE">Idle (&gt;24h)</option>
+                <option value="REVOKED_DEVICE">Revoked device</option>
+                <option value="BANNED_STUDENT">Banned account</option>
+                <option value="OUTDATED">Outdated build</option>
+                <option value="SYNC_ERROR">Sync errors</option>
+              </select>
+              <select id="versionFilter" class="select" aria-label="Filter by version">
+                <option value="ALL">All versions</option>
+              </select>
+              <select id="layoutFilter" class="select" aria-label="Filter by layout">
+                <option value="ALL">All layouts</option>
+                <option value="editorial">Editorial</option>
+                <option value="minimal">Minimal</option>
+                <option value="dial">Dial</option>
+                <option value="focus">Focus</option>
+              </select>
+              <div class="seg" role="group" aria-label="View mode">
+                <button type="button" class="seg-btn active" id="tableViewBtn" aria-label="Table view">Table</button>
+                <button type="button" class="seg-btn" id="cardViewBtn" aria-label="Cards view">Cards</button>
+              </div>
+              <button type="button" class="btn btn-quiet" id="exportCsvBtn">Export CSV</button>
+              <button type="button" class="btn btn-quiet" id="purgeTestsBtn">Purge tests</button>
+            </div>
+          </div>
+
+          <div class="result-bar">
+            <span id="tableCount">0 devices</span>
+            <div class="pager">
+              <button type="button" class="btn btn-sm" id="prevPageBtn" disabled>Prev</button>
+              <span id="pageIndicator">Page 1 of 1</span>
+              <button type="button" class="btn btn-sm" id="nextPageBtn" disabled>Next</button>
+            </div>
+          </div>
+
+          <div class="table-wrap" id="tableContainer">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th class="sortable" data-sort="student_name">Student</th>
+                  <th class="sortable" data-sort="student_id">ID</th>
+                  <th class="sortable" data-sort="app_version">Version</th>
+                  <th>Device</th>
+                  <th>OS</th>
+                  <th>Layout / Theme</th>
+                  <th>Goal</th>
+                  <th class="sortable" data-sort="timestamp">Last seen</th>
+                  <th>Status</th>
+                  <th class="align-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="tableBody">
+                <tr><td colspan="10" class="empty-row">Unlock portal to load fleet records.</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="cards-grid" id="studentCardGrid" hidden></div>
+        </div>
+      </section>
+
+      <!-- ── 3. APP CONTROLS ─────────────────────────────────────────── -->
+      <section class="view" id="view-controls">
+        <div class="controls-grid">
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Releases &amp; OTA updates</h2>
+                <p class="panel-sub">Control rollout versions, checksums, and self-updater behavior across all devices</p>
+              </div>
+              <button type="button" class="btn btn-sm" id="fetchGhBtn">Sync GitHub</button>
+            </div>
+            <div class="form-grid">
+              <label class="field">
+                <span>Minimum allowed version code (hard block)</span>
+                <input type="number" id="cfgMinVersion" min="0" placeholder="e.g. 1" />
+                <small>Builds below this see the non-dismissible update lockout screen.</small>
+              </label>
+              <label class="field">
+                <span>Recommended version code (soft prompt)</span>
+                <input type="number" id="cfgRecVersion" min="0" placeholder="e.g. 1081" />
+                <small>Dismissible update nudge threshold for older installs.</small>
+              </label>
+              <label class="field">
+                <span>Latest release version</span>
+                <input type="text" id="cfgLatestVersion" placeholder="e.g. 2.0.0" />
+                <small>Target semver name resolved during update checks.</small>
+              </label>
+              <label class="field">
+                <span>Release channel</span>
+                <select id="cfgOtaChannel" class="select">
+                  <option value="stable">Stable</option>
+                  <option value="beta">Beta</option>
+                </select>
+                <small>Default release stream advertised by fleet config.</small>
+              </label>
+              <label class="field field-full">
+                <span>Fallback APK download URL (optional HTTPS)</span>
+                <input type="url" id="cfgDownloadUrl" placeholder="Leave empty to resolve directly from GitHub Releases" />
+                <small>Validated against authorized GitHub Releases / Vercel hosts only.</small>
+              </label>
+              <label class="field field-full">
+                <span>Fallback SHA-256 digest (optional, 64 hex chars)</span>
+                <input type="text" id="cfgSha256" class="mono" placeholder="Auto-fetched from GitHub Release when left blank" />
+              </label>
+            </div>
+            <div class="switch-row">
+              <div>
+                <strong>Pause in-app OTA updates</strong>
+                <span>Stops update prompts immediately even if newer GitHub releases exist.</span>
+              </div>
+              <label class="switch"><input type="checkbox" id="cfgPauseUpdates" /><span></span></label>
+            </div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Broadcast banner</h2>
+                <p class="panel-sub">Push announcements to student dashboards with optional auto-expiry</p>
+              </div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-sm" id="clearBroadcastBtn">Clear</button>
+                <button type="button" class="btn btn-sm btn-primary" id="quickBroadcastBtn">Push now</button>
+              </div>
+            </div>
+            <div class="form-grid">
+              <label class="field field-full">
+                <span>Announcement message</span>
+                <textarea id="cfgBroadcastNotice" rows="2" maxlength="500" placeholder="e.g. ERP portal maintenance scheduled for Sunday 2:00 AM IST."></textarea>
+              </label>
+              <label class="field">
+                <span>Severity</span>
+                <select id="cfgBroadcastSeverity" class="select">
+                  <option value="info">Info</option>
+                  <option value="warn">Warning</option>
+                  <option value="urgent">Urgent</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Auto-expires at (optional)</span>
+                <input type="datetime-local" id="cfgBroadcastExpires" />
+              </label>
+            </div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Remote feature flags</h2>
+                <p class="panel-sub">Enable or disable app modules cleanly without shipping a new APK</p>
+              </div>
+            </div>
+            <div class="flags-grid">
+              <label class="switch-card"><span><strong>Simulator</strong><small>Attendance projection tool</small></span><span class="switch"><input type="checkbox" id="flag_simulator" checked /><span></span></span></label>
+              <label class="switch-card"><span><strong>Fee receipts</strong><small>Totals &amp; PDF print</small></span><span class="switch"><input type="checkbox" id="flag_receipts" checked /><span></span></span></label>
+              <label class="switch-card"><span><strong>Syllabus</strong><small>Browser &amp; PDF viewer</small></span><span class="switch"><input type="checkbox" id="flag_syllabus" checked /><span></span></span></label>
+              <label class="switch-card"><span><strong>Widget studio</strong><small>Home widget customizer</small></span><span class="switch"><input type="checkbox" id="flag_widget_studio" checked /><span></span></span></label>
+              <label class="switch-card"><span><strong>Appearance</strong><small>Palettes &amp; home layouts</small></span><span class="switch"><input type="checkbox" id="flag_appearance" checked /><span></span></span></label>
+              <label class="switch-card"><span><strong>Auto OTA check</strong><small>Prompt inside app</small></span><span class="switch"><input type="checkbox" id="flag_auto_ota" checked /><span></span></span></label>
+            </div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>System switches &amp; tuning</h2>
+                <p class="panel-sub">Global kill switches, background sync cadence, and lockout controls</p>
+              </div>
+            </div>
+            <div class="switch-list">
+              <div class="switch-row">
+                <div><strong>Fleet notifications</strong><span>Allow background attendance alerts across student devices.</span></div>
+                <label class="switch"><input type="checkbox" id="cfgNotificationsEnabled" checked /><span></span></label>
+              </div>
+              <div class="switch-row">
+                <div><strong>Operational telemetry</strong><span>Collect device/version/layout health signals (never passwords or marks).</span></div>
+                <label class="switch"><input type="checkbox" id="cfgTelemetryEnabled" checked /><span></span></label>
+              </div>
+              <div class="switch-row">
+                <div><strong>Feedback submissions</strong><span>Allow students to submit feedback reports from Services.</span></div>
+                <label class="switch"><input type="checkbox" id="cfgFeedbackEnabled" checked /><span></span></label>
+              </div>
+              <div class="switch-row switch-row-danger">
+                <div><strong>Global maintenance lockout</strong><span>Blocks all student apps with the maintenance notice below.</span></div>
+                <label class="switch"><input type="checkbox" id="cfgMaintenanceMode" /><span></span></label>
+              </div>
+            </div>
+            <div class="form-grid" style="margin-top:16px;">
+              <label class="field">
+                <span>Background sync interval (minutes)</span>
+                <input type="number" id="cfgSyncInterval" min="15" max="1440" value="60" />
+                <small>Range 15–1440 min.</small>
+              </label>
+              <label class="field">
+                <span>Default goal for new installs (%)</span>
+                <input type="number" id="cfgDefaultGoal" min="0" max="100" value="75" />
+                <small>Existing user choices are never overwritten.</small>
+              </label>
+              <label class="field field-full">
+                <span>Support URL (optional HTTPS)</span>
+                <input type="url" id="cfgSupportUrl" placeholder="https://github.com/nkpcore/lloyd-erp/issues" />
+              </label>
+              <label class="field field-full">
+                <span>Maintenance lockout notice</span>
+                <input type="text" id="cfgMaintenanceMessage" maxlength="500" placeholder="Lloyd ERP service is currently undergoing routine maintenance." />
+              </label>
+            </div>
+          </article>
+
+          <article class="panel panel-full">
+            <div class="panel-head">
+              <div>
+                <h2>Live config JSON</h2>
+                <p class="panel-sub">Exact payload synced with Redis / Upstash without touching ban sets</p>
+              </div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-sm" id="copyConfigBtn">Copy JSON</button>
+                <button type="button" class="btn btn-sm" id="downloadConfigBtn">Export JSON</button>
+              </div>
+            </div>
+            <pre class="json-preview" id="jsonPreview">{}</pre>
+          </article>
+        </div>
+
+        <div class="save-bar" id="saveBar">
+          <div class="save-bar-info">
+            <span class="dirty-dot"></span>
+            <span id="saveBarText">All settings synced</span>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn btn-quiet" id="revertConfigBtn" disabled>Revert</button>
+            <button type="button" class="btn btn-primary" id="saveConfigBtn">Save &amp; deploy</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ── 4. RESTRICTIONS ─────────────────────────────────────────── -->
+      <section class="view" id="view-restrictions">
+        <article class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Quick restriction tool</h2>
+              <p class="panel-sub">Atomic Redis set mutations — safe under concurrent admin edits</p>
+            </div>
+          </div>
+          <div class="inline-form">
+            <select id="quickBanType" class="select" aria-label="Restriction target type">
+              <option value="DEVICE">Device UUID</option>
+              <option value="STUDENT">Student ID</option>
+            </select>
+            <input type="text" id="quickBanInput" class="input" placeholder="Enter device UUID or student ID…" />
+            <button type="button" class="btn btn-danger" id="quickBanBtn">Revoke / ban</button>
+            <button type="button" class="btn btn-success" id="quickUnbanBtn">Restore / unban</button>
+          </div>
+        </article>
+
+        <div class="grid-2">
+          <article class="panel">
+            <div class="panel-head">
+              <h2>Revoked devices</h2>
+              <span class="pill" id="bannedDevCount">0</span>
+            </div>
+            <div id="bannedDevChips" class="chip-grid"><span class="muted">No devices currently revoked.</span></div>
+          </article>
+          <article class="panel">
+            <div class="panel-head">
+              <h2>Banned student accounts</h2>
+              <span class="pill" id="bannedStudentCount">0</span>
+            </div>
+            <div id="bannedStudentChips" class="chip-grid"><span class="muted">No student accounts currently banned.</span></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- ── 5. FEEDBACK ─────────────────────────────────────────────── -->
+      <section class="view" id="view-feedback">
+        <div class="kpi-strip kpi-strip-4">
+          <article class="kpi"><span class="kpi-label">Total</span><strong class="kpi-value" id="fbTotal">0</strong></article>
+          <article class="kpi"><span class="kpi-label">New</span><strong class="kpi-value tone-accent" id="fbNewCount">0</strong></article>
+          <article class="kpi"><span class="kpi-label">Actioned</span><strong class="kpi-value" id="fbActionedCount">0</strong></article>
+          <article class="kpi"><span class="kpi-label">Closed</span><strong class="kpi-value" id="fbClosedCount">0</strong></article>
+        </div>
+
+        <article class="panel">
+          <div class="toolbar">
+            <div class="search-field">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <input type="search" id="fbSearch" placeholder="Search feedback messages, IDs, or notes…" />
+            </div>
+            <div class="toolbar-group">
+              <select id="fbStatusFilter" class="select" aria-label="Filter feedback status">
+                <option value="">All statuses</option>
+                <option value="new">New</option>
+                <option value="read">Read</option>
+                <option value="actioned">Actioned</option>
+                <option value="closed">Closed</option>
+              </select>
+              <select id="fbCategoryFilter" class="select" aria-label="Filter feedback category">
+                <option value="">All categories</option>
+                <option value="general">General</option>
+                <option value="bug">Bug</option>
+                <option value="feature">Feature</option>
+                <option value="attendance">Attendance</option>
+                <option value="marks">Marks</option>
+                <option value="ui">UI</option>
+                <option value="other">Other</option>
+              </select>
+              <button type="button" class="btn btn-quiet" id="fbRefreshBtn">Refresh</button>
+            </div>
+          </div>
+          <div id="fbCards" class="feedback-list"></div>
+          <div id="fbEmpty" class="empty-state" hidden>No matching feedback submissions.</div>
+        </article>
+      </section>
+
+      <!-- ── 6. SYSTEM HEALTH ────────────────────────────────────────── -->
+      <section class="view" id="view-system">
+        <div class="grid-2">
+          <article class="panel">
+            <div class="panel-head">
+              <h2>Backend health</h2>
+              <span class="pill" id="healthBadge">Checking…</span>
+            </div>
+            <dl class="spec-list" id="healthSpecs">
+              <div><dt>Store engine</dt><dd id="hStore">—</dd></div>
+              <div><dt>Admin auth configured</dt><dd id="hAuth">—</dd></div>
+              <div><dt>GitHub token</dt><dd id="hGh">—</dd></div>
+              <div><dt>Uptime</dt><dd id="hUptime">—</dd></div>
+              <div><dt>Last check</dt><dd id="hTime">—</dd></div>
+              <div><dt>Active endpoint</dt><dd class="mono" id="hEndpoint">—</dd></div>
+            </dl>
+          </article>
+
+          <article class="panel">
+            <div class="panel-head">
+              <h2>Connection &amp; diagnostics</h2>
+              <span class="pill">Local dev safe</span>
+            </div>
+            <div class="stack-sm">
+              <button type="button" class="btn btn-quiet justify-between" id="configBtn">
+                <span>Configure custom API URL</span>
+                <span class="mono muted">HTTPS</span>
+              </button>
+              <button type="button" class="btn btn-quiet justify-between" id="pingBtn">
+                <span>Send test telemetry ping</span>
+                <span class="muted">is_test: true</span>
+              </button>
+              <button type="button" class="btn btn-quiet justify-between" id="healthCheckBtn">
+                <span>Run /api/health probe</span>
+                <span class="muted">Live</span>
+              </button>
+            </div>
+            <div class="shortcuts-box">
+              <h3>Keyboard shortcuts</h3>
+              <div class="shortcut-row"><kbd>/</kbd><span>Focus search</span></div>
+              <div class="shortcut-row"><kbd>R</kbd><span>Refresh fleet data</span></div>
+              <div class="shortcut-row"><kbd>T</kbd><span>Toggle light / dark</span></div>
+              <div class="shortcut-row"><kbd>Esc</kbd><span>Close drawer</span></div>
+            </div>
+          </article>
+        </div>
+      </section>
     </div>
-</div>
+  </div>
 
-<!-- Floating Toast Notification Container -->
-<div class="toast-container" id="toastContainer"></div>
+  <!-- Slide-over Device Inspector Drawer -->
+  <div class="drawer-backdrop" id="inspectorBackdrop"></div>
+  <aside class="inspector" id="deviceInspector" aria-label="Device inspector" aria-hidden="true">
+    <div class="inspector-head">
+      <div>
+        <h2 id="inspTitle">Device details</h2>
+        <span class="mono muted" id="inspSub">—</span>
+      </div>
+      <button type="button" class="icon-btn" id="inspCloseBtn" aria-label="Close inspector">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="inspector-body" id="inspectorBody"></div>
+  </aside>
 
-<script src="app.js"></script>
+  <!-- Slide-over Feedback Detail Drawer -->
+  <div class="drawer-backdrop" id="fbBackdrop"></div>
+  <aside class="inspector" id="fbModal" aria-label="Feedback detail" aria-hidden="true">
+    <div class="inspector-head">
+      <h2>Feedback detail</h2>
+      <button type="button" class="icon-btn" id="fbModalClose" aria-label="Close feedback detail">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="inspector-body" id="fbModalContent"></div>
+  </aside>
+
+  <!-- Auth Passkey Gate -->
+  <div class="auth-gate" id="adminAuthOverlay" hidden>
+    <div class="auth-card" id="authCard">
+      <div class="auth-brand">
+        <div class="brand-mark brand-mark-lg" aria-hidden="true">
+          <svg viewBox="0 0 40 40" fill="none">
+            <rect width="40" height="40" rx="11" fill="currentColor" fill-opacity="0.08" />
+            <path d="M20 9a11 11 0 1 1-9.5 16.5" stroke="currentColor" stroke-width="3.6" stroke-linecap="round" />
+            <circle cx="29.5" cy="14" r="3.4" fill="var(--accent)" />
+          </svg>
+        </div>
+        <h2>Lloyd Fleet Console</h2>
+        <p>Sign in with your admin passkey to manage devices, OTA updates, and remote app controls.</p>
+      </div>
+      <form id="adminAuthForm" class="auth-form">
+        <label class="field">
+          <span>Admin passkey</span>
+          <div class="pw-wrap">
+            <input type="password" id="adminPassInput" placeholder="Enter admin password" autocomplete="current-password" required />
+            <button type="button" class="icon-btn" id="togglePassVisibility" aria-label="Toggle password visibility">
+              <svg id="eyeIcon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+        </label>
+        <div class="auth-error" id="authErrorMsg" role="alert" hidden>Incorrect passkey. Access denied.</div>
+        <label class="check-row">
+          <input type="checkbox" id="rememberAdminPass" checked />
+          <span>Keep session on this device</span>
+        </label>
+        <button type="submit" class="btn btn-primary btn-block" id="unlockPortalBtn">Unlock console</button>
+      </form>
+      <p class="auth-note">Authorized operators only · HMAC-signed session tokens</p>
+    </div>
+  </div>
+
+  <div class="toasts" id="toastContainer" aria-live="polite"></div>
+  <script src="app.js"></script>
 </body>
 </html>

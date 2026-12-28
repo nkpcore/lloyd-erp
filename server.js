@@ -1,7 +1,7 @@
 /**
  * Lloyd ERP — Fleet Telemetry & Admin Governance Server
- * Zero external dependencies (stdlib only + optional redis from api/lib/db).
- * ZERO HARDCODED VERSIONS / CREDENTIALS / MOCK DATA.
+ * Uses Node stdlib plus optional `redis` dependency from package.json via api/lib/db.
+ * ZERO HARDCODED VERSIONS / MOCK DATA.
  *
  * Routes
  * ──────
@@ -32,13 +32,24 @@ const PORT      = parseInt(process.env.PORT || '8080', 10);
 const ADMIN_DIR = path.join(__dirname, 'web', 'admin');
 const SERVER_START = Date.now();
 
-// ── Admin password initialization ───────────────────────────────────────────
-if (!process.env.ADMIN_PASSWORD) {
-    process.env.ADMIN_PASSWORD = 'lloyderp';
-}
+const DEV_DEFAULT_AUTH = !process.env.ADMIN_PASSWORD
+    && !process.env.VERCEL
+    && process.env.NODE_ENV !== 'production'
+    && process.env.ALLOW_DEV_DEFAULT_PASSWORD === '1';
 
 const db                      = require('./api/lib/db');
 const { verifyAdminAuth, issueToken } = require('./api/lib/auth');
+const { getClientIp, checkRateLimit: checkSharedRateLimit } = require('./api/lib/rate-limit');
+const accessCheckHandler      = require('./api/access-check');
+const {
+    cleanVersion,
+    isNewerVersion,
+    isValidOtaUrl,
+    isSelfOtaLoopUrl,
+    normalizeSha256,
+    resolvePublicBaseUrl,
+    pickApkAsset,
+} = require('./api/lib/ota-utils');
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -63,25 +74,15 @@ function setCors(res) {
     res.setHeader('Cache-Control', 'no-store');
 }
 
+const CSP_POLICY = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self' https://erp.lloydcollege.in https://api.github.com https://lloyd-erp-sand.vercel.app; frame-ancestors 'none'";
+
 function setSecurityHeaders(res) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('X-XSS-Protection', '1; mode=block');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self' https: http://localhost:8080; frame-ancestors 'none'");
+    res.setHeader('Content-Security-Policy', CSP_POLICY);
     res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
-}
-
-function isValidOtaUrl(url) {
-    if (!url || typeof url !== 'string' || !url.startsWith('https://')) return false;
-    const ALLOWED_HOSTS = [
-        'github.com/nkpcore/lloyd-erp/releases/',
-        'objects.githubusercontent.com/',
-        'github-releases.githubusercontent.com/',
-        'raw.githubusercontent.com/nkpcore/lloyd-erp/',
-        'lloyd-erp-sand.vercel.app/'
-    ];
-    return ALLOWED_HOSTS.some(h => url.includes(h));
 }
 
 function json(res, status, data) {
@@ -118,7 +119,7 @@ function serveStatic(filePath, res) {
         const ext  = path.extname(filePath).toLowerCase();
         const mime = MIME[ext] || 'application/octet-stream';
         if (ext === '.html') {
-            res.setHeader('Content-Security-Policy', "default-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://fonts.gstatic.com; frame-ancestors 'none'");
+            res.setHeader('Content-Security-Policy', CSP_POLICY);
         }
         res.writeHead(200, {
             'Content-Type':   mime,
@@ -127,21 +128,6 @@ function serveStatic(filePath, res) {
         });
         fs.createReadStream(filePath).pipe(res);
     });
-}
-
-function cleanVersion(v) {
-    return (v || '').trim().replace(/^[vV]/, '').trim();
-}
-
-function isNewer(remote, local) {
-    const r = cleanVersion(remote).split('.').map(n => parseInt(n) || 0);
-    const l = cleanVersion(local).split('.').map(n => parseInt(n) || 0);
-    const len = Math.max(r.length, l.length);
-    for (let i = 0; i < len; i++) {
-        if ((r[i] || 0) > (l[i] || 0)) return true;
-        if ((r[i] || 0) < (l[i] || 0)) return false;
-    }
-    return false;
 }
 
 // ── GitHub Release Cache ──────────────────────────────────────────────────────
@@ -169,29 +155,29 @@ async function getGitHubRelease() {
         });
         if (!resp.ok) return ghCache; // serve stale on error
         const release  = await resp.json();
-        const apk      = (release.assets || []).find(a => a.name.toLowerCase().endsWith('.apk'));
-        const sha256Asset = (release.assets || []).find(a => a.name.toLowerCase().endsWith('.sha256'));
-        let sha256 = null;
-        if (sha256Asset && sha256Asset.browser_download_url) {
+        const apk      = pickApkAsset(release.assets);
+        const sha256Asset = (release.assets || []).find(a => String(a?.name || '').toLowerCase().endsWith('.sha256'));
+        let sha256 = normalizeSha256(apk?.digest);
+        if (!sha256 && sha256Asset && sha256Asset.browser_download_url && isValidOtaUrl(sha256Asset.browser_download_url)) {
             try {
                 const hashResp = await fetch(sha256Asset.browser_download_url, {
-                    headers,
+                    headers: { 'User-Agent': 'LloydERP-Server' },
                     signal: AbortSignal.timeout(2000),
                 });
                 if (hashResp.ok) {
                     const text = await hashResp.text();
-                    sha256 = text.trim().split(/\s+/)[0] || null;
+                    sha256 = normalizeSha256(text.trim().split(/\s+/)[0]);
                 }
             } catch { /* ignore hash fetch error */ }
         }
         ghCache = {
-            version:     cleanVersion(release.tag_name || release.name || ''),
-            notes:       release.body || release.name || '',
-            assetId:     apk?.id    ?? null,
-            assetUrl:    apk?.url   ?? null,
-            browserUrl:  apk?.browser_download_url ?? null,
-            publishedAt: release.published_at || null,
-            sha256:      sha256 || null,
+            version:            cleanVersion(release.tag_name || release.name || ''),
+            notes:              release.body || release.name || '',
+            assetId:            apk?.id ?? null,
+            assetUrl:           apk?.url ?? null,
+            browserDownloadUrl: apk?.browser_download_url ?? null,
+            publishedAt:        release.published_at || null,
+            sha256:             sha256 || null,
         };
         ghCacheTime = now;
     } catch { /* serve stale or null */ }
@@ -202,9 +188,20 @@ async function getGitHubRelease() {
 
 const rateLimiter = new Map(); // device_id → last_hit_ms
 const RATE_WINDOW = 30_000;   // 30 s per device
+const MAX_RATE_ENTRIES = 5000;
 
 function checkRateLimit(deviceId) {
     const now  = Date.now();
+    if (rateLimiter.size > MAX_RATE_ENTRIES) {
+        const cutoff = now - RATE_WINDOW * 4;
+        for (const [k, t] of rateLimiter) {
+            if (t < cutoff) rateLimiter.delete(k);
+        }
+        if (rateLimiter.size > MAX_RATE_ENTRIES) {
+            const firstKey = rateLimiter.keys().next().value;
+            if (firstKey !== undefined) rateLimiter.delete(firstKey);
+        }
+    }
     const last = rateLimiter.get(deviceId) || 0;
     if (now - last < RATE_WINDOW) return false; // blocked
     rateLimiter.set(deviceId, now);
@@ -223,9 +220,13 @@ setInterval(() => {
 
 const CONFIG_ALLOWLIST = new Set([
     'latest_version_code', 'latest_version_name', 'min_version_code',
-    'download_url', 'broadcast_notice', 'mandatory_update', 'sha256',
+    'min_recommended_version_code', 'ota_channel',
+    'download_url', 'broadcast_notice', 'broadcast_severity', 'broadcast_expires_at',
+    'mandatory_update', 'sha256',
     'maintenance_mode', 'maintenance_message', 'pause_updates',
-    'notifications_enabled'
+    'notifications_enabled', 'telemetry_enabled', 'feedback_enabled',
+    'force_refresh_interval_min', 'default_goal', 'support_url',
+    'feature_flags',
 ]);
 
 // ── Fleet stats aggregation ───────────────────────────────────────────────────
@@ -301,7 +302,6 @@ function computeStats(allRecords, config) {
 // ── Request router ────────────────────────────────────────────────────────────
 
 const server = http.createServer(async (req, res) => {
-    const t0     = Date.now();
     setCors(res);
     setSecurityHeaders(res);
 
@@ -328,7 +328,7 @@ const server = http.createServer(async (req, res) => {
             redis_url_set: Boolean(process.env.REDIS_URL || process.env.KV_URL),
             upstash_set:   Boolean(process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL),
             github_token:  Boolean(process.env.GITHUB_TOKEN || process.env.GH_TOKEN),
-            admin_auth:    Boolean(process.env.ADMIN_PASSWORD),
+            admin_auth:    Boolean((process.env.ADMIN_PASSWORD || '').trim()),
             timestamp:     new Date().toISOString(),
         });
         return;
@@ -337,8 +337,18 @@ const server = http.createServer(async (req, res) => {
     // ── POST /auth ───────────────────────────────────────────────────────────
     if (method === 'POST' && (path_ === '/auth' || path_ === '/api/auth')) {
         try {
+            const rl = await checkSharedRateLimit(`auth:${getClientIp(req)}`, {
+                maxHits: 12,
+                windowMs: 15 * 60 * 1000,
+                failClosed: true,
+            });
+            if (!rl.allowed) {
+                res.setHeader('Retry-After', String(rl.retryAfterSec));
+                json(res, rl.unavailable ? 503 : 429, { error: 'Too many authentication attempts. Try again later.' });
+                return;
+            }
             const body = await parseBody(req);
-            if (verifyAdminAuth(req, body)) {
+            if (verifyAdminAuth(req, body, { allowBodyPassword: true })) {
                 const token = issueToken();
                 json(res, 200, { success: true, authenticated: true, token, message: 'Admin access authorized' });
             } else {
@@ -350,43 +360,71 @@ const server = http.createServer(async (req, res) => {
         return;
     }
 
+    // ── POST /access-check (non-enumerating device/student ban check) ────────
+    if (path_ === '/access-check' || path_ === '/api/access-check') {
+        try {
+            if (method === 'POST') {
+                req.body = await parseBody(req);
+            }
+            res.status = function(code) { this.statusCode = code; return this; };
+            res.json = function(data) { json(res, this.statusCode || 200, data); };
+            await accessCheckHandler(req, res);
+        } catch (err) {
+            json(res, 400, { error: err.message });
+        }
+        return;
+    }
+
     // ── GET /config  (public) ────────────────────────────────────────────────
     if (method === 'GET' && (path_ === '/config' || path_ === '/api/config')) {
-        const config   = await db.getConfig();
-        const gh       = await getGitHubRelease();
-        const records  = await db.getTelemetryRecords();
+        try {
+            const config   = await db.getConfig();
+            const gh       = await getGitHubRelease();
+            const records  = await db.getTelemetryRecords();
 
-        const latestVersion = (gh?.version) || config.latest_version_name || null;
-        const downloadUrl   = (gh?.assetUrl)
-            ? `/ota/download`
-            : (config.download_url?.startsWith('https://') ? config.download_url : null);
+            const latestVersion = (gh?.version) || config.latest_version_name || null;
+            const downloadUrl   = (gh?.assetUrl)
+                ? `/ota/download`
+                : (config.download_url?.startsWith('https://') ? config.download_url : null);
 
-        // Never leak ban lists in public endpoint
-        const {
-            banned_devices,    // eslint-disable-line no-unused-vars
-            banned_students,   // eslint-disable-line no-unused-vars
-            ...publicConfig
-        } = config;
+            // Never leak ban lists in public endpoint
+            const {
+                banned_devices,    // eslint-disable-line no-unused-vars
+                banned_students,   // eslint-disable-line no-unused-vars
+                ...publicConfig
+            } = config;
 
-        json(res, 200, {
-            ...publicConfig,
-            latest_version_name:  latestVersion,
-            download_url:         downloadUrl,
-            live_active_devices:  records.filter(r => r && r.is_test !== true).length,
-            release_source:       gh ? 'github_release' : 'persisted',
-        });
+            json(res, 200, {
+                ...publicConfig,
+                latest_version_name:  latestVersion,
+                download_url:         downloadUrl,
+                live_active_devices:  records.filter(r => r && r.is_test !== true).length,
+                release_source:       gh ? 'github_release' : 'persisted',
+            });
+        } catch (err) {
+            json(res, 503, { error: 'Configuration service unavailable' });
+        }
         return;
     }
 
     // ── GET /config/admin  (admin, full with ban lists) ──────────────────────
     if (method === 'GET' && (path_ === '/config/admin' || path_ === '/api/config/admin')) {
         if (!verifyAdminAuth(req, {})) { json(res, 401, { error: 'Unauthorized' }); return; }
-        const config = await db.getConfig();
-        const gh     = await getGitHubRelease();
-        json(res, 200, {
-            ...config,
-            github_release: gh,
-        });
+        try {
+            const [config, banSets, gh] = await Promise.all([
+                db.getConfig(),
+                db.getBanSets(),
+                getGitHubRelease(),
+            ]);
+            json(res, 200, {
+                ...config,
+                banned_devices: Array.from(banSets.bannedDevices),
+                banned_students: Array.from(banSets.bannedStudents),
+                github_release: gh,
+            });
+        } catch (err) {
+            json(res, 503, { error: 'Configuration service unavailable' });
+        }
         return;
     }
 
@@ -419,9 +457,31 @@ const server = http.createServer(async (req, res) => {
                 }
                 update.min_version_code = v;
             }
-            if (update.download_url !== undefined) {
-                if (typeof update.download_url !== 'string' || !isValidOtaUrl(update.download_url)) {
+            if (update.download_url !== undefined && update.download_url !== null) {
+                if (typeof update.download_url === 'string' && update.download_url.trim() === '') {
+                    update.download_url = null;
+                } else if (typeof update.download_url !== 'string' || !isValidOtaUrl(update.download_url)) {
                     json(res, 400, { error: 'download_url must be an authorized HTTPS URL' }); return;
+                } else {
+                    update.download_url = update.download_url.trim();
+                }
+            }
+            if (update.sha256 !== undefined && update.sha256 !== null && String(update.sha256).trim() !== '') {
+                const norm = normalizeSha256(String(update.sha256));
+                if (!norm) { json(res, 400, { error: 'sha256 must be a 64-character hex digest' }); return; }
+                update.sha256 = norm;
+            } else if (update.sha256 === '') {
+                update.sha256 = null;
+            }
+            if (update.broadcast_expires_at !== undefined) {
+                if (update.broadcast_expires_at === null || String(update.broadcast_expires_at).trim() === '') {
+                    update.broadcast_expires_at = null;
+                } else {
+                    const parsedExp = Date.parse(String(update.broadcast_expires_at));
+                    if (!Number.isFinite(parsedExp)) {
+                        json(res, 400, { error: 'broadcast_expires_at must be a valid ISO timestamp' }); return;
+                    }
+                    update.broadcast_expires_at = new Date(parsedExp).toISOString();
                 }
             }
             if (update.maintenance_mode !== undefined)
@@ -432,13 +492,76 @@ const server = http.createServer(async (req, res) => {
                 update.pause_updates = Boolean(update.pause_updates);
             if (update.notifications_enabled !== undefined)
                 update.notifications_enabled = Boolean(update.notifications_enabled);
+            if (update.telemetry_enabled !== undefined)
+                update.telemetry_enabled = Boolean(update.telemetry_enabled);
+            if (update.feedback_enabled !== undefined)
+                update.feedback_enabled = Boolean(update.feedback_enabled);
+            if (update.min_recommended_version_code !== undefined) {
+                const rv = parseInt(update.min_recommended_version_code, 10);
+                if (!Number.isInteger(rv) || rv < 0) {
+                    json(res, 400, { error: 'min_recommended_version_code must be non-negative integer' }); return;
+                }
+                update.min_recommended_version_code = rv;
+            }
+            if (update.force_refresh_interval_min !== undefined) {
+                const iv = parseInt(update.force_refresh_interval_min, 10);
+                if (!Number.isInteger(iv) || iv < 15 || iv > 1440) {
+                    json(res, 400, { error: 'force_refresh_interval_min must be 15..1440' }); return;
+                }
+                update.force_refresh_interval_min = iv;
+            }
+            if (update.default_goal !== undefined) {
+                const dg = parseInt(update.default_goal, 10);
+                if (!Number.isInteger(dg) || dg < 0 || dg > 100) {
+                    json(res, 400, { error: 'default_goal must be 0..100' }); return;
+                }
+                update.default_goal = dg;
+            }
+            if (update.broadcast_severity !== undefined) {
+                const sev = String(update.broadcast_severity || '').trim().toLowerCase();
+                if (!['info', 'warn', 'urgent'].includes(sev)) {
+                    json(res, 400, { error: 'broadcast_severity must be info, warn, or urgent' }); return;
+                }
+                update.broadcast_severity = sev;
+            }
+            if (update.ota_channel !== undefined) {
+                const ch = String(update.ota_channel || '').trim().toLowerCase();
+                if (!['stable', 'beta'].includes(ch)) {
+                    json(res, 400, { error: 'ota_channel must be stable or beta' }); return;
+                }
+                update.ota_channel = ch;
+            }
+            if (update.feature_flags !== undefined && update.feature_flags && typeof update.feature_flags === 'object' && !Array.isArray(update.feature_flags)) {
+                const allowed = ['simulator', 'receipts', 'syllabus', 'widget_studio', 'appearance', 'auto_ota'];
+                const next = { ...(current.feature_flags || {}) };
+                for (const k of allowed) {
+                    if (update.feature_flags[k] !== undefined) next[k] = Boolean(update.feature_flags[k]);
+                }
+                update.feature_flags = next;
+            }
+            if (update.support_url !== undefined) {
+                if (update.support_url === null || String(update.support_url).trim() === '') {
+                    update.support_url = null;
+                } else {
+                    try {
+                        const su = new URL(String(update.support_url).trim());
+                        if (su.protocol !== 'https:' || su.username || su.password) {
+                            json(res, 400, { error: 'support_url must be https' }); return;
+                        }
+                        update.support_url = su.toString();
+                    } catch {
+                        json(res, 400, { error: 'support_url must be https' }); return;
+                    }
+                }
+            }
 
-            // Preserve ban arrays — they are immutable via this endpoint
+            // Preserve authoritative ban lists — immutable via /config
+            const banSets = await db.getBanSets();
             const saveResult = await db.saveConfig({
                 ...current,
                 ...update,
-                banned_devices:  current.banned_devices,
-                banned_students: current.banned_students,
+                banned_devices:  Array.from(banSets.bannedDevices),
+                banned_students: Array.from(banSets.bannedStudents),
             });
             if (!saveResult || !saveResult.ok) {
                 json(res, 503, { error: saveResult?.error || 'Failed to persist configuration' });
@@ -455,48 +578,57 @@ const server = http.createServer(async (req, res) => {
 
     // ── GET /ota ─────────────────────────────────────────────────────────────
     if (method === 'GET' && (path_ === '/ota' || path_ === '/api/ota')) {
-        const config     = await db.getConfig();
-        const gh         = await getGitHubRelease();
-        const clientVer  = (query.current_version || '').trim();
-        const latestVer  = gh?.version || config.latest_version_name || clientVer;
+        try {
+            const config     = await db.getConfig();
+            const gh         = await getGitHubRelease();
+            const clientVer  = (query.current_version || '').trim();
+            const latestVer  = gh?.version || config.latest_version_name || clientVer;
 
-        if (config.pause_updates) {
+            if (config.pause_updates) {
+                json(res, 200, {
+                    has_update:       false,
+                    latest_version:   cleanVersion(latestVer),
+                    current_version:  cleanVersion(clientVer),
+                    download_url:     null,
+                    release_notes:    config.broadcast_notice || 'Updates temporarily paused.',
+                    source:           'admin_paused',
+                    paused:           true,
+                });
+                return;
+            }
+
+            // Never trust raw Host headers; prefer validated PUBLIC_BASE_URL
+            const publicBase = resolvePublicBaseUrl();
+            let dlUrl = null;
+            let expectedSha256 = null;
+            if (gh?.browserDownloadUrl && isValidOtaUrl(gh.browserDownloadUrl)) {
+                dlUrl = gh.browserDownloadUrl;
+                expectedSha256 = gh.sha256 || null;
+            } else if (!gh && config.download_url && !isSelfOtaLoopUrl(config.download_url) && isValidOtaUrl(config.download_url)) {
+                dlUrl = config.download_url;
+                expectedSha256 = normalizeSha256(config.sha256) || null;
+            } else if (gh?.assetUrl) {
+                dlUrl = `${publicBase}/ota/download`;
+                expectedSha256 = gh.sha256 || null;
+            }
+
+            const hasUpdate = Boolean(latestVer && clientVer && isNewerVersion(latestVer, clientVer) && dlUrl);
+
             json(res, 200, {
-                has_update:       false,
+                has_update:       hasUpdate,
                 latest_version:   cleanVersion(latestVer),
                 current_version:  cleanVersion(clientVer),
-                download_url:     null,
-                release_notes:    config.broadcast_notice || 'Updates temporarily paused.',
-                source:           'admin_paused',
-                paused:           true,
+                download_url:     hasUpdate ? dlUrl : null,
+                release_notes:    hasUpdate ? (gh?.notes || config.broadcast_notice || '') : 'You are on the latest version.',
+                mandatory_update: config.mandatory_update || false,
+                min_version_code: config.min_version_code || 1,
+                sha256:           hasUpdate ? expectedSha256 : null,
+                source:           gh ? 'github_release' : 'persisted',
+                published_at:     gh?.publishedAt || null,
             });
-            return;
+        } catch (err) {
+            json(res, 503, { error: 'OTA service unavailable' });
         }
-
-        // Only serve HTTPS download URLs
-        let dlUrl = null;
-        if (gh?.assetUrl) {
-            const host = req.headers['host'] || `localhost:${PORT}`;
-            const proto = req.headers['x-forwarded-proto'] || 'http';
-            dlUrl = `${proto}://${host}/ota/download`;
-        } else if (config.download_url?.startsWith('https://')) {
-            dlUrl = config.download_url;
-        }
-
-        const hasUpdate = Boolean(latestVer && clientVer && isNewer(latestVer, clientVer) && dlUrl);
-
-        json(res, 200, {
-            has_update:       hasUpdate,
-            latest_version:   cleanVersion(latestVer),
-            current_version:  cleanVersion(clientVer),
-            download_url:     hasUpdate ? dlUrl : null,
-            release_notes:    hasUpdate ? (gh?.notes || config.broadcast_notice || '') : 'You are on the latest version.',
-            mandatory_update: config.mandatory_update || false,
-            min_version_code: config.min_version_code || 1,
-            sha256:           hasUpdate ? (gh?.sha256 || config.sha256 || null) : null,
-            source:           gh ? 'github_release' : 'persisted',
-            published_at:     gh?.publishedAt || null,
-        });
         return;
     }
 
@@ -528,12 +660,12 @@ const server = http.createServer(async (req, res) => {
         }
 
         // Public browser URL fallback (no token needed for public repos)
-        if (gh?.browserUrl) {
-            if (!isValidOtaUrl(gh.browserUrl)) {
+        if (gh?.browserDownloadUrl) {
+            if (!isValidOtaUrl(gh.browserDownloadUrl)) {
                 json(res, 403, { error: 'Untrusted browser URL' });
                 return;
             }
-            res.writeHead(302, { 'Location': gh.browserUrl }); res.end(); return;
+            res.writeHead(302, { 'Location': gh.browserDownloadUrl }); res.end(); return;
         }
 
         const config = await db.getConfig();
@@ -550,7 +682,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     // ── POST /telemetry (public heartbeat, rate-limited) ─────────────────────
-    if (method === 'POST' && (path_ === '/telemetry' || path_ === '/api/telemetry' || path_ === '/')) {
+    if (method === 'POST' && (path_ === '/telemetry' || path_ === '/api/telemetry')) {
         try {
             const payload = await parseBody(req);
             if (!payload?.device_id) {
@@ -566,6 +698,11 @@ const server = http.createServer(async (req, res) => {
                 'app_version', 'version_code',
                 'app_version_code', 'app_version_name',
                 'os_version', 'device_model', 'timestamp', 'is_test',
+                'section', 'semester', 'attendance_goal',
+                'home_layout', 'theme_mode', 'palette_id',
+                'app_lock_enabled', 'notifications_enabled', 'widget_enabled',
+                'sdk_int', 'abi', 'install_source',
+                'last_sync_ok', 'sync_error_count',
             ];
             const MAX_STR = 128;
             const sanitized = {};
@@ -573,7 +710,34 @@ const server = http.createServer(async (req, res) => {
                 if (payload[key] === undefined) continue;
                 const v = payload[key];
                 if (typeof v === 'string')  sanitized[key] = v.trim().replace(/[\x00-\x1F\x7F]/g, '').slice(0, MAX_STR);
-                else if (typeof v === 'number' || typeof v === 'boolean') sanitized[key] = v;
+                else if (typeof v === 'number' || typeof v === 'boolean') {
+                    if (typeof v === 'number' && !Number.isFinite(v)) continue;
+                    sanitized[key] = v;
+                }
+            }
+            if (sanitized.attendance_goal !== undefined) {
+                const g = Math.round(Number(sanitized.attendance_goal));
+                if (Number.isFinite(g) && g >= 0 && g <= 100) sanitized.attendance_goal = g;
+                else delete sanitized.attendance_goal;
+            }
+            if (sanitized.sdk_int !== undefined) {
+                const s = Math.round(Number(sanitized.sdk_int));
+                if (Number.isFinite(s) && s >= 21 && s <= 50) sanitized.sdk_int = s;
+                else delete sanitized.sdk_int;
+            }
+            if (sanitized.sync_error_count !== undefined) {
+                const e = Math.round(Number(sanitized.sync_error_count));
+                if (Number.isFinite(e) && e >= 0 && e <= 10000) sanitized.sync_error_count = e;
+                else delete sanitized.sync_error_count;
+            }
+            if (sanitized.home_layout !== undefined && !['editorial', 'minimal', 'dial', 'focus'].includes(sanitized.home_layout)) {
+                delete sanitized.home_layout;
+            }
+            if (sanitized.theme_mode !== undefined && !['light', 'dark', 'system'].includes(sanitized.theme_mode)) {
+                delete sanitized.theme_mode;
+            }
+            if (sanitized.install_source !== undefined && !['self_ota', 'manual', 'play_store', 'unknown'].includes(sanitized.install_source)) {
+                delete sanitized.install_source;
             }
             if (payload.is_test === true) {
                 sanitized.is_test = true;
@@ -592,6 +756,14 @@ const server = http.createServer(async (req, res) => {
                 sanitized.version_code = sanitized.app_version_code;
             }
             if (!sanitized.device_id) { json(res, 400, { error: 'device_id empty after sanitize' }); return; }
+            if (sanitized.timestamp) {
+                const parsedTs = Date.parse(sanitized.timestamp);
+                if (!Number.isFinite(parsedTs) || parsedTs > Date.now() + 300_000) {
+                    sanitized.timestamp = new Date().toISOString();
+                } else {
+                    sanitized.timestamp = new Date(parsedTs).toISOString();
+                }
+            }
 
             const saveResult = await db.upsertTelemetryRecord(sanitized);
             if (!saveResult || !saveResult.ok) {
@@ -608,10 +780,14 @@ const server = http.createServer(async (req, res) => {
     // ── GET /telemetry (admin) ────────────────────────────────────────────────
     if (method === 'GET' && (path_ === '/telemetry' || path_ === '/api/telemetry')) {
         if (!verifyAdminAuth(req, {})) { json(res, 401, { error: 'Unauthorized' }); return; }
-        const records = await db.getTelemetryRecords();
-        records.sort((a, b) => new Date(b.timestamp || b.server_received_at || 0) -
-                                new Date(a.timestamp || a.server_received_at || 0));
-        json(res, 200, records);
+        try {
+            const records = await db.getTelemetryRecords();
+            records.sort((a, b) => new Date(b.timestamp || b.server_received_at || 0) -
+                                    new Date(a.timestamp || a.server_received_at || 0));
+            json(res, 200, records);
+        } catch (err) {
+            json(res, 503, { error: 'Telemetry store unavailable' });
+        }
         return;
     }
 
@@ -643,7 +819,8 @@ const server = http.createServer(async (req, res) => {
             }
             json(res, 200, { success: true, deleted: deviceId });
         } catch (err) {
-            json(res, 500, { error: err.message });
+            console.error('[SERVER] DELETE /telemetry error:', err);
+            json(res, 500, { error: 'Internal server error' });
         }
         return;
     }
@@ -654,8 +831,15 @@ const server = http.createServer(async (req, res) => {
             const body = await parseBody(req);
             if (!verifyAdminAuth(req, body)) { json(res, 401, { error: 'Unauthorized' }); return; }
 
-            const deviceId  = (body.device_id || '').trim();
-            const studentId = body.student_id ? parseInt(body.student_id) : null;
+            const deviceId  = typeof body.device_id === 'string' ? body.device_id.trim().slice(0, 128) : '';
+            let studentId = null;
+            if (body.student_id !== undefined && body.student_id !== null && String(body.student_id).trim() !== '') {
+                const rawStu = String(body.student_id).trim();
+                if (!/^\d+$/.test(rawStu) || Number(rawStu) <= 0) {
+                    json(res, 400, { error: 'student_id must be a positive integer' }); return;
+                }
+                studentId = Number(rawStu);
+            }
             const action    = (body.action || '').toLowerCase();
 
             if (!deviceId && !studentId) {
@@ -665,24 +849,7 @@ const server = http.createServer(async (req, res) => {
                 json(res, 400, { error: "action must be 'ban' or 'unban'" }); return;
             }
 
-            const config = await db.getConfig();
-            let isDeviceBanned  = false;
-            let isStudentBanned = false;
-
-            if (deviceId) {
-                const set = new Set((config.banned_devices || []).map(d => String(d).trim()));
-                action === 'ban' ? set.add(deviceId) : set.delete(deviceId);
-                config.banned_devices = Array.from(set);
-                isDeviceBanned = set.has(deviceId);
-            }
-            if (studentId) {
-                const set = new Set((config.banned_students || []).map(s => parseInt(s)).filter(Boolean));
-                action === 'ban' ? set.add(studentId) : set.delete(studentId);
-                config.banned_students = Array.from(set);
-                isStudentBanned = set.has(studentId);
-            }
-
-            const saveResult = await db.saveConfig(config);
+            const saveResult = await db.updateBanSets({ deviceId: deviceId || null, studentId, action });
             if (!saveResult || !saveResult.ok) {
                 json(res, 503, { error: saveResult?.error || 'Failed to persist ban configuration' });
                 return;
@@ -693,13 +860,14 @@ const server = http.createServer(async (req, res) => {
                 success:           true,
                 device_id:         deviceId || null,
                 student_id:        studentId || null,
-                is_device_banned:  isDeviceBanned,
-                is_student_banned: isStudentBanned,
+                is_device_banned:  saveResult.isDeviceBanned,
+                is_student_banned: saveResult.isStudentBanned,
                 banned_devices:    saved.banned_devices,
                 banned_students:   saved.banned_students,
             });
         } catch (err) {
-            json(res, 500, { error: err.message });
+            console.error('[SERVER] POST /ban error:', err);
+            json(res, 500, { error: 'Internal server error' });
         }
         return;
     }
@@ -707,8 +875,12 @@ const server = http.createServer(async (req, res) => {
     // ── GET /stats (admin) ────────────────────────────────────────────────────
     if (method === 'GET' && (path_ === '/stats' || path_ === '/api/stats')) {
         if (!verifyAdminAuth(req, {})) { json(res, 401, { error: 'Unauthorized' }); return; }
-        const [records, config] = await Promise.all([db.getTelemetryRecords(), db.getConfig()]);
-        json(res, 200, computeStats(records, config));
+        try {
+            const [records, config] = await Promise.all([db.getTelemetryRecords(), db.getConfig()]);
+            json(res, 200, computeStats(records, config));
+        } catch (err) {
+            json(res, 503, { error: 'Stats service unavailable' });
+        }
         return;
     }
 
@@ -729,7 +901,8 @@ const server = http.createServer(async (req, res) => {
             };
             await feedbackHandler(req, res);
         } catch (err) {
-            json(res, 500, { error: err.message });
+            console.error('[SERVER] /feedback error:', err);
+            json(res, 500, { error: 'Internal server error' });
         }
         return;
     }
@@ -744,15 +917,12 @@ const server = http.createServer(async (req, res) => {
     const safe   = path.normalize(rel).replace(/^(\.\.[\\/])+/, '');
     const target = path.join(ADMIN_DIR, safe);
 
-    if (target.startsWith(ADMIN_DIR) && fs.existsSync(target)) {
+    if ((target === ADMIN_DIR || target.startsWith(ADMIN_DIR + path.sep)) && fs.existsSync(target)) {
         serveStatic(target, res);
         return;
     }
 
     json(res, 404, { error: 'Not Found', path: path_ });
-
-    const ms = Date.now() - t0;
-    console.log(`[${new Date().toISOString()}] ${method} ${path_} → 404 (${ms}ms)`);
 });
 
 // ── Logging middleware (post-response) ────────────────────────────────────────
@@ -781,9 +951,10 @@ process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT',  () => shutdown('SIGINT'));
 
 // ── Start ─────────────────────────────────────────────────────────────────────
-server.listen(PORT, '0.0.0.0', () => {
+const BIND_HOST = DEV_DEFAULT_AUTH ? '127.0.0.1' : '0.0.0.0';
+server.listen(PORT, BIND_HOST, () => {
     console.log('═══════════════════════════════════════════════════════════');
-    console.log(` Lloyd ERP Fleet Server  →  http://localhost:${PORT}`);
+    console.log(` Lloyd ERP Fleet Server  →  http://${BIND_HOST === '0.0.0.0' ? 'localhost' : BIND_HOST}:${PORT}`);
     console.log(' Endpoints:');
     console.log(`   GET  /health          liveness check`);
     console.log(`   GET  /config          public config (no ban lists)`);

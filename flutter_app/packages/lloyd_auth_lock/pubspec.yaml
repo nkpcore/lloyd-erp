@@ -1,0 +1,15 @@
+name: lloyd_auth_lock
+description: Local plugin registering the process-wide auth refresh mutex across foreground UI and headless WorkManager engines.
+version: 0.0.1
+publish_to: none
+
+environment:
+  sdk: ^3.14.4
+  flutter: ">=3.24.0"
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: com.lloyd.attendance.auth
+        pluginClass: AuthLockPlugin

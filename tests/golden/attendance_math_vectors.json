@@ -1,0 +1,99 @@
+{
+  "description": "Shared hand-derived golden test vectors for Lloyd ERP attendance math, simulation, advice, and change detection. Consumed by Flutter Dart tests and Node/PWA TypeScript tests.",
+  "thresholds": [
+    { "present": 0, "total": 0, "target": 75, "classesNeeded": 0, "canBunk": 0, "percentage": null, "health": "unrecorded" },
+    { "present": 1, "total": 1, "target": 75, "classesNeeded": 0, "canBunk": 0, "percentage": 100.0, "health": "healthy" },
+    { "present": 3, "total": 4, "target": 75, "classesNeeded": 0, "canBunk": 0, "percentage": 75.0, "health": "healthy" },
+    { "present": 4, "total": 4, "target": 75, "classesNeeded": 0, "canBunk": 1, "percentage": 100.0, "health": "healthy" },
+    { "present": 30, "total": 40, "target": 75, "classesNeeded": 0, "canBunk": 0, "percentage": 75.0, "health": "healthy" },
+    { "present": 29, "total": 40, "target": 75, "classesNeeded": 4, "canBunk": 0, "percentage": 72.5, "health": "borderline" },
+    { "present": 28, "total": 40, "target": 75, "classesNeeded": 8, "canBunk": 0, "percentage": 70.0, "health": "borderline" },
+    { "present": 27, "total": 40, "target": 75, "classesNeeded": 12, "canBunk": 0, "percentage": 67.5, "health": "critical" },
+    { "present": 39, "total": 40, "target": 75, "classesNeeded": 0, "canBunk": 12, "percentage": 97.5, "health": "healthy" },
+    { "present": 15, "total": 20, "target": 80, "classesNeeded": 5, "canBunk": 0, "percentage": 75.0, "health": "healthy" },
+    { "present": 18, "total": 20, "target": 85, "classesNeeded": 0, "canBunk": 1, "percentage": 90.0, "health": "healthy" },
+    { "present": 18, "total": 20, "target": 90, "classesNeeded": 0, "canBunk": 0, "percentage": 90.0, "health": "healthy" },
+    { "present": 19, "total": 20, "target": 90, "classesNeeded": 0, "canBunk": 1, "percentage": 95.0, "health": "healthy" },
+    { "present": 75, "total": 100, "target": 75, "classesNeeded": 0, "canBunk": 0, "percentage": 75.0, "health": "healthy" },
+    { "present": 74, "total": 100, "target": 75, "classesNeeded": 4, "canBunk": 0, "percentage": 74.0, "health": "borderline" },
+    { "present": 76, "total": 100, "target": 75, "classesNeeded": 0, "canBunk": 1, "percentage": 76.0, "health": "healthy" },
+    { "present": 12, "total": 10, "target": 75, "classesNeeded": 0, "canBunk": 3, "percentage": 100.0, "health": "healthy", "note": "present > total clamped to [0, total]" },
+    { "present": -3, "total": 10, "target": 75, "classesNeeded": 30, "canBunk": 0, "percentage": 0.0, "health": "critical", "note": "negative present clamped to 0" },
+    { "present": 5, "total": 10, "target": 0, "classesNeeded": 0, "canBunk": 0, "percentage": 50.0, "health": "critical", "note": "target 0 guard" },
+    { "present": 5, "total": 10, "target": 100, "classesNeeded": 0, "canBunk": 0, "percentage": 50.0, "health": "critical", "note": "target 100 guard" },
+    { "present": 2, "total": 5, "target": 80, "classesNeeded": 10, "canBunk": 0, "percentage": 40.0, "health": "critical" },
+    { "present": 19, "total": 20, "target": 75, "classesNeeded": 0, "canBunk": 5, "percentage": 95.0, "health": "healthy" }
+  ],
+  "simulations": [
+    { "present": 10, "total": 20, "addPresent": 10, "addAbsent": 0, "projPresent": 20, "projTotal": 30, "projPct": 66.6666666667, "delta": 16.6666666667, "health": "critical" },
+    { "present": 15, "total": 20, "addPresent": 0, "addAbsent": 5, "projPresent": 15, "projTotal": 25, "projPct": 60.0, "delta": -15.0, "health": "critical" },
+    { "present": 0, "total": 0, "addPresent": 3, "addAbsent": 1, "projPresent": 3, "projTotal": 4, "projPct": 75.0, "delta": 75.0, "health": "healthy" },
+    { "present": 12, "total": 10, "addPresent": -2, "addAbsent": -1, "projPresent": 10, "projTotal": 10, "projPct": 100.0, "delta": 0.0, "health": "healthy", "note": "clamps present<=total and negative deltas to 0" },
+    { "present": 28, "total": 40, "addPresent": 0, "addAbsent": 0, "borderlineThreshold": 72.0, "projPresent": 28, "projTotal": 40, "projPct": 70.0, "delta": 0.0, "health": "critical", "note": "custom borderline threshold 72%" }
+  ],
+  "advice": [
+    { "present": 0, "total": 0, "isSafe": true, "canBunk75": 0, "needed75": 0 },
+    { "present": 16, "total": 20, "isSafe": true, "canBunk75": 1, "needed75": 0 },
+    { "present": 15, "total": 20, "isSafe": true, "canBunk75": 0, "needed75": 0 },
+    { "present": 14, "total": 20, "isSafe": false, "canBunk75": 0, "needed75": 4 }
+  ],
+  "changeDetection": {
+    "todayIst": "2026-12-26",
+    "referenceUtc": "2026-12-26T10:00:00Z",
+    "istBoundaryUtc": "2026-12-25T18:35:00Z",
+    "expectedIstBoundaryDate": "2026-12-26",
+    "cases": [
+      {
+        "name": "bootstrap_suppresses_all",
+        "isFirstBootstrap": true,
+        "lastSeenId": 0,
+        "seenIds": [],
+        "enforceDateFilter": true,
+        "logs": [
+          { "id": 101, "subjectName": "Calculus", "facultyName": "Dr. A", "classLecture": "1", "status": "Present", "attendanceDate": "2026-12-26", "createdAt": "2026-12-26 10:00:00", "subjectId": 10 }
+        ],
+        "expectedIds": []
+      },
+      {
+        "name": "same_day_new_present_and_absent_sorted_asc",
+        "isFirstBootstrap": false,
+        "lastSeenId": 100,
+        "seenIds": [],
+        "enforceDateFilter": true,
+        "logs": [
+          { "id": 105, "subjectName": "Chemistry", "facultyName": "Dr. B", "classLecture": "2", "status": "Absent", "attendanceDate": "2026-12-26", "createdAt": "2026-12-26 11:00:00", "subjectId": 11 },
+          { "id": 102, "subjectName": "Physics", "facultyName": "Dr. A", "classLecture": "1", "status": "Present", "attendanceDate": "2026-12-26", "createdAt": "2026-12-26 09:00:00", "subjectId": 12 },
+          { "id": 103, "subjectName": "History", "facultyName": "Dr. C", "classLecture": "3", "status": "Present", "attendanceDate": "2026-12-20", "createdAt": "2026-12-20 09:00:00", "subjectId": 13 },
+          { "id": 99, "subjectName": "Old", "facultyName": "Dr. D", "classLecture": "1", "status": "Present", "attendanceDate": "2026-12-26", "createdAt": "2026-12-26 08:00:00", "subjectId": 14 },
+          { "id": 106, "subjectName": "Unmarked", "facultyName": "Dr. E", "classLecture": "4", "status": "Holiday", "attendanceDate": "2026-12-26", "createdAt": "2026-12-26 12:00:00", "subjectId": 15 }
+        ],
+        "expectedIds": [102, 105]
+      },
+      {
+        "name": "dedup_by_id_and_signature",
+        "isFirstBootstrap": false,
+        "lastSeenId": 0,
+        "seenIds": ["201", "202_2026-12-26_2_Absent"],
+        "enforceDateFilter": true,
+        "logs": [
+          { "id": 201, "subjectName": "Physics", "facultyName": "Dr. A", "classLecture": "1", "status": "Present", "attendanceDate": "2026-12-26", "createdAt": "2026-12-26 09:00:00", "subjectId": 12 },
+          { "id": 202, "subjectName": "Physics", "facultyName": "Dr. A", "classLecture": "2", "status": "Absent", "attendanceDate": "2026-12-26", "createdAt": "2026-12-26 10:00:00", "subjectId": 12 },
+          { "id": 203, "subjectName": "Physics", "facultyName": "Dr. A", "classLecture": "3", "status": "Present", "attendanceDate": "2026-12-26", "createdAt": "2026-12-26 11:00:00", "subjectId": 12 }
+        ],
+        "expectedIds": [203]
+      },
+      {
+        "name": "multi_lecture_same_subject_same_day_both_alert",
+        "isFirstBootstrap": false,
+        "lastSeenId": 300,
+        "seenIds": [],
+        "enforceDateFilter": true,
+        "logs": [
+          { "id": 301, "subjectName": "Physics", "facultyName": "Dr. A", "classLecture": "1", "status": "Present", "attendanceDate": "2026-12-26", "createdAt": "2026-12-26 09:00:00", "subjectId": 12 },
+          { "id": 302, "subjectName": "Physics", "facultyName": "Dr. A", "classLecture": "2", "status": "Absent", "attendanceDate": "2026-12-26", "createdAt": "2026-12-26 10:00:00", "subjectId": 12 }
+        ],
+        "expectedIds": [301, 302]
+      }
+    ]
+  }
+}

@@ -1,0 +1,23 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp"
+    android:height="96dp"
+    android:viewportWidth="256"
+    android:viewportHeight="256">
+
+    <!-- Card Squircle Background from concept-10 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M56,0 L200,0 A56,56 0 0,1 256,56 L256,200 A56,56 0 0,1 200,256 L56,256 A56,56 0 0,1 0,200 L0,56 A56,56 0 0,1 56,0 Z" />
+
+    <!-- Vibrant Orange Solid Circle -->
+    <path
+        android:fillColor="#FF6B35"
+        android:pathData="M158,70 A58,58 0 1,0 158,186 A58,58 0 1,0 158,70 Z" />
+
+    <!-- Minimalist Dark Ring Outline -->
+    <path
+        android:strokeColor="#111111"
+        android:strokeWidth="14"
+        android:pathData="M98,76 A52,52 0 1,0 98,180 A52,52 0 1,0 98,76 Z" />
+
+</vector>

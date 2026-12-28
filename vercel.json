@@ -8,7 +8,7 @@
         { "key": "X-Frame-Options", "value": "DENY" },
         { "key": "X-XSS-Protection", "value": "1; mode=block" },
         { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
-        { "key": "Content-Security-Policy", "value": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self' https: http://localhost:8080; frame-ancestors 'none'" }
+        { "key": "Content-Security-Policy", "value": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self' https://erp.lloydcollege.in https://api.github.com https://lloyd-erp-sand.vercel.app; frame-ancestors 'none'" }
       ]
     }
   ],
@@ -17,6 +17,8 @@
     { "source": "/api/health", "destination": "/api/health" },
     { "source": "/auth", "destination": "/api/auth" },
     { "source": "/api/auth", "destination": "/api/auth" },
+    { "source": "/access-check", "destination": "/api/access-check" },
+    { "source": "/api/access-check", "destination": "/api/access-check" },
     { "source": "/config/admin", "destination": "/api/config?admin=1" },
     { "source": "/api/config/admin", "destination": "/api/config?admin=1" },
     { "source": "/config", "destination": "/api/config" },
@@ -33,10 +35,28 @@
     { "source": "/api/ban", "destination": "/api/ban" },
     { "source": "/feedback", "destination": "/api/feedback" },
     { "source": "/api/feedback", "destination": "/api/feedback" },
-    { "source": "/downloads/(.*)", "destination": "/web/downloads/$1" },
-    { "source": "/", "destination": "/web/admin/index.html" },
+
     { "source": "/admin", "destination": "/web/admin/index.html" },
     { "source": "/admin/", "destination": "/web/admin/index.html" },
-    { "source": "/(.*)", "destination": "/web/admin/$1" }
+    { "source": "/admin/(.*)", "destination": "/web/admin/$1" },
+
+    { "source": "/download", "destination": "/web/download/index.html" },
+    { "source": "/download/", "destination": "/web/download/index.html" },
+
+    { "source": "/assets/(.*)", "destination": "/web/assets/$1" },
+    { "source": "/manifest.json", "destination": "/web/manifest.json" },
+    { "source": "/sw.js", "destination": "/web/sw.js" },
+    { "source": "/favicon.svg", "destination": "/web/favicon.svg" },
+    { "source": "/icon.png", "destination": "/web/icon.png" },
+    { "source": "/icon-512.png", "destination": "/web/icon-512.png" },
+    { "source": "/icons.svg", "destination": "/web/icons.svg" },
+
+    { "source": "/", "destination": "/web/index.html" },
+    { "source": "/calendar", "destination": "/web/index.html" },
+    { "source": "/calendar/", "destination": "/web/index.html" },
+    { "source": "/simulator", "destination": "/web/index.html" },
+    { "source": "/simulator/", "destination": "/web/index.html" },
+    { "source": "/profile", "destination": "/web/index.html" },
+    { "source": "/profile/", "destination": "/web/index.html" }
   ]
 }

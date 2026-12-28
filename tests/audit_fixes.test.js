@@ -344,7 +344,7 @@ describe('E4 — GET /api/ota?sha256=true', () => {
                     ]
                 }), { status: 200 });
             }
-            return new Response('deadbeef1234567890  LloydAttendance-v1.0.20.apk\n', { status: 200 });
+            return new Response('966c0caddc2e1e4ceda4e7835dc3d2d76f94c31a8ba13b5600550c15d3038406  LloydAttendance-v1.0.20.apk\n', { status: 200 });
         };
 
         loadFresh('api/lib/db.js');
@@ -352,7 +352,7 @@ describe('E4 — GET /api/ota?sha256=true', () => {
         const res = createMockRes();
         await otaHandler({ method: 'GET', query: { sha256: 'true' }, headers: {} }, res);
         assert.strictEqual(res.statusCode, 200);
-        assert.strictEqual(res.body.sha256, 'deadbeef1234567890');
+        assert.strictEqual(res.body.sha256, '966c0caddc2e1e4ceda4e7835dc3d2d76f94c31a8ba13b5600550c15d3038406');
         assert.strictEqual(res.body.version, '1.0.20');
     });
 });

@@ -1,2309 +1,1414 @@
-/**
- * Lloyd ERP — Student Fleet & Telemetry Admin Dashboard
- * Dynamic telemetry loader, real-time KPI computation, active ban management,
- * and zero-race-condition fleet governance controls.
- * ZERO HARDCODED DATA / VERSIONS: Grounded strictly in live network/Redis responses.
- */
+'use strict';
 
 function escapeHtml(str) {
-    if (str === null || str === undefined) return '';
-    return String(str)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#039;');
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
 }
 
-function safeAttr(str) {
-    if (str === null || str === undefined) return '';
-    return String(str).replace(/'/g, "\\'").replace(/"/g, '&quot;');
+function csvCell(val) {
+  const str = val === null || val === undefined ? '' : String(val);
+  const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  return `"${safe.replace(/"/g, '""')}"`;
 }
 
 function parseSemver(ver) {
-    return String(ver || '')
-        .trim()
-        .replace(/^[vV]/, '')
-        .split(/[.-]/)
-        .map(part => {
-            const n = parseInt(part, 10);
-            return Number.isNaN(n) ? 0 : n;
-        });
+  return String(ver || '')
+    .trim()
+    .replace(/^[vV]/, '')
+    .split(/[.-]/)
+    .map(part => {
+      const n = parseInt(part, 10);
+      return Number.isNaN(n) ? 0 : n;
+    });
 }
 
 function compareSemverDesc(a, b) {
-    const pa = parseSemver(a);
-    const pb = parseSemver(b);
-    const len = Math.max(pa.length, pb.length);
-    for (let i = 0; i < len; i++) {
-        const diff = (pb[i] || 0) - (pa[i] || 0);
-        if (diff !== 0) return diff;
-    }
-    return String(b || '').localeCompare(String(a || ''));
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const diff = (pb[i] || 0) - (pa[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return String(b || '').localeCompare(String(a || ''));
 }
 
-const ICON_COPY = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
-const ICON_TRASH = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>`;
-const ICON_DEVICE = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>`;
-const ICON_STUDENT = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`;
-const ICON_EYE = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`;
-const ICON_EYE_OFF = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`;
-
-class TelemetryDashboard {
-    constructor() {
-        this.records = [];
-        this.filteredRecords = [];
-        this.isFetching = false;
-        this.lastSyncAt = null;
-        this.baseSyncStatusText = '';
-        this.syncAgeTimer = null;
-        this.pollTimer = null;
-        this.sortColumn = 'timestamp';
-        this.sortDirection = 'desc';
-        this.viewMode = (typeof window !== 'undefined' && window.innerWidth < 768) ? 'card' : 'table';
-
-        // Auto-connect to origin or local node server without prompting
-        const isHttp = typeof window !== 'undefined' && window.location.protocol.startsWith('http');
-        const defaultOrigin = isHttp ? window.location.origin : 'http://localhost:8080';
-        let storedUrl = localStorage.getItem('telemetry_api_url');
-        if (typeof window !== 'undefined' && window.location.protocol === 'https:' && storedUrl && storedUrl.startsWith('http://')) {
-            storedUrl = null;
-            localStorage.removeItem('telemetry_api_url');
-        }
-        this.endpointUrl = storedUrl || defaultOrigin;
-        this.fleetConfig = this.loadStoredConfig();
-
-        this.initDOMElements();
-        this.initGovernanceElements();
-        this.bindEvents();
-        this.populateGovernanceFields();
-        this.updateServerLabel();
-        this.renderMaintenanceBanner();
-        this.renderOtaPausedBanner();
-        this.renderActiveBanChips();
-        this.updateSortIcons();
-        this.setViewMode(this.viewMode);
-
-        if (this.checkAuthStatus()) {
-            this.loadTelemetry();
-        }
-    }
-
-    loadStoredConfig() {
-        const stored = localStorage.getItem('fleet_config');
-        if (stored) {
-            try {
-                return JSON.parse(stored);
-            } catch (e) { }
-        }
-        return {
-            min_version_code: 1,
-            latest_version_name: null,
-            download_url: '',
-            banned_students: [],
-            banned_devices: [],
-            maintenance_mode: false,
-            maintenance_message: 'Lloyd ERP service is currently undergoing routine maintenance.',
-            broadcast_notice: '',
-            pause_updates: false,
-            notifications_enabled: true
-        };
-    }
-
-    initDOMElements() {
-        this.totalUsersEl = document.getElementById('totalUsers');
-        this.activeTodayEl = document.getElementById('activeToday');
-        this.latestVersionEl = document.getElementById('latestVersion');
-        this.adoptionRateEl = document.getElementById('adoptionRate');
-        this.osDominanceEl = document.getElementById('osDominance');
-        this.restrictedCountEl = document.getElementById('restrictedCount');
-        this.restrictedSubEl = document.getElementById('restrictedSub');
-        this.versionBarsEl = document.getElementById('versionBars');
-        this.tableBodyEl = document.getElementById('tableBody');
-        this.tableCountEl = document.getElementById('tableCount');
-        this.searchInput = document.getElementById('searchInput');
-        this.statusFilter = document.getElementById('statusFilter');
-        this.versionFilter = document.getElementById('versionFilter');
-        this.refreshBtn = document.getElementById('refreshBtn');
-        this.configBtn = document.getElementById('configBtn');
-        this.pingBtn = document.getElementById('pingBtn');
-        this.exportCsvBtn = document.getElementById('exportCsvBtn');
-        this.syncStatusEl = document.getElementById('syncStatus');
-        this.liveDotEl = document.getElementById('liveDot');
-        this.syncIndicatorEl = document.getElementById('syncIndicator');
-        this.toastContainer = document.getElementById('toastContainer');
-
-        // Sidebar & Mobile Navigation
-        this.sidebar = document.getElementById('sidebar');
-        this.sidebarOverlay = document.getElementById('sidebarOverlay');
-        this.closeSidebarBtn = document.getElementById('closeSidebarBtn');
-        this.mobileMenuToggle = document.getElementById('mobileMenuToggle');
-        this.mobileLiveDot = document.getElementById('mobileLiveDot');
-        this.mobileRefreshBtn = document.getElementById('mobileRefreshBtn');
-        this.mobileLockBtn = document.getElementById('mobileLockBtn');
-
-        // Server switcher
-        this.switchServerBtn = document.getElementById('switchServerBtn');
-        this.serverLabel = document.getElementById('serverLabel');
-
-        // Maintenance banner
-        this.maintenanceAlertBanner = document.getElementById('maintenanceAlertBanner');
-        this.maintBannerMsg = document.getElementById('maintBannerMsg');
-        this.deactivateMaintBtn = document.getElementById('deactivateMaintBtn');
-
-        // In-App OTA Updates Paused Banner & Control
-        this.otaPausedAlertBanner = document.getElementById('otaPausedAlertBanner');
-        this.resumeOtaBtn = document.getElementById('resumeOtaBtn');
-        this.cfgPauseUpdates = document.getElementById('cfgPauseUpdates');
-        this.cfgNotificationsEnabled = document.getElementById('cfgNotificationsEnabled');
-
-        // View Mode Switcher & Card Grid
-        this.tableViewBtn = document.getElementById('tableViewBtn');
-        this.cardViewBtn = document.getElementById('cardViewBtn');
-        this.tableContainer = document.getElementById('tableContainer');
-        this.studentCardGrid = document.getElementById('studentCardGrid');
-
-        // Quick broadcast tools
-        this.quickBroadcastInput = document.getElementById('quickBroadcastInput');
-        this.quickBroadcastBtn = document.getElementById('quickBroadcastBtn');
-        this.clearBroadcastBtn = document.getElementById('clearBroadcastBtn');
-
-        // Quick manual restriction
-        this.quickBanType = document.getElementById('quickBanType');
-        this.quickBanInput = document.getElementById('quickBanInput');
-        this.quickBanBtn = document.getElementById('quickBanBtn');
-        this.quickUnbanBtn = document.getElementById('quickUnbanBtn');
-
-        // Active bans visual manager
-        this.bannedDevChips = document.getElementById('bannedDevChips');
-        this.bannedStudentChips = document.getElementById('bannedStudentChips');
-        this.bannedDevCount = document.getElementById('bannedDevCount');
-        this.bannedStudentCount = document.getElementById('bannedStudentCount');
-
-        // Test telemetry cleanup & GitHub sync
-        this.purgeTestsBtn = document.getElementById('purgeTestsBtn');
-        this.fetchGhBtn = document.getElementById('fetchGhBtn');
-
-        // Admin Security Passkey Gate Elements
-        this.adminAuthOverlay = document.getElementById('adminAuthOverlay');
-        this.authCard = document.getElementById('authCard');
-        this.adminAuthForm = document.getElementById('adminAuthForm');
-        this.adminPassInput = document.getElementById('adminPassInput');
-        this.togglePassVisibility = document.getElementById('togglePassVisibility');
-        this.eyeIcon = document.getElementById('eyeIcon');
-        this.authErrorMsg = document.getElementById('authErrorMsg');
-        this.rememberAdminPass = document.getElementById('rememberAdminPass');
-        this.unlockPortalBtn = document.getElementById('unlockPortalBtn');
-        this.lockPortalBtn = document.getElementById('lockPortalBtn');
-    }
-
-    getStoredPass() {
-        // Key: lloyd_admin_token — stores opaque session token issued by /api/auth, NOT the raw password.
-        return sessionStorage.getItem('lloyd_admin_token') || localStorage.getItem('lloyd_admin_token') || '';
-    }
-
-    setStoredPass(token, remember = true) {
-        sessionStorage.setItem('lloyd_admin_token', token);
-        if (remember) {
-            localStorage.setItem('lloyd_admin_token', token);
-        } else {
-            localStorage.removeItem('lloyd_admin_token');
-        }
-    }
-
-    clearStoredPass() {
-        sessionStorage.removeItem('lloyd_admin_token');
-        localStorage.removeItem('lloyd_admin_token');
-    }
-
-    getAuthHeaders() {
-        const pass = this.getStoredPass();
-        return {
-            'Content-Type': 'application/json',
-            'x-admin-key': pass,
-            'x-admin-password': pass,
-            'Authorization': `Bearer ${pass}`
-        };
-    }
-
-    checkAuthStatus() {
-        const pass = this.getStoredPass();
-        if (pass) {
-            this.hideAuthOverlay();
-            return true;
-        } else {
-            this.showAuthOverlay();
-            return false;
-        }
-    }
-
-    showAuthOverlay() {
-        if (!this.adminAuthOverlay) return;
-        this.adminAuthOverlay.style.display = 'flex';
-        if (this.authErrorMsg) this.authErrorMsg.style.display = 'none';
-        if (this.adminPassInput) {
-            this.adminPassInput.value = '';
-            setTimeout(() => this.adminPassInput.focus(), 150);
-        }
-    }
-
-    hideAuthOverlay() {
-        if (!this.adminAuthOverlay) return;
-        this.adminAuthOverlay.style.display = 'none';
-        if (this.authErrorMsg) this.authErrorMsg.style.display = 'none';
-    }
-
-    async handleAuthSubmit() {
-        if (!this.adminPassInput) return;
-        const pass = (this.adminPassInput.value || '').trim();
-        if (!pass) return;
-
-        if (this.unlockPortalBtn) {
-            this.unlockPortalBtn.disabled = true;
-            this.unlockPortalBtn.innerHTML = '<span>Verifying passkey...</span>';
-        }
-
-        try {
-            let apiUrl = this.getApiUrl('/auth');
-            let res;
-            const authHeaders = {
-                'Content-Type': 'application/json',
-                'x-admin-password': pass,
-                'x-admin-key': pass
-            };
-            try {
-                res = await fetch(apiUrl, {
-                    method: 'POST',
-                    headers: authHeaders,
-                    body: JSON.stringify({ password: pass })
-                });
-            } catch (networkErr) {
-                if (typeof window !== 'undefined' && window.location.origin && window.location.origin.startsWith('http') && apiUrl.indexOf(window.location.origin) === -1) {
-                    apiUrl = `${window.location.origin}/api/auth`;
-                    res = await fetch(apiUrl, {
-                        method: 'POST',
-                        headers: authHeaders,
-                        body: JSON.stringify({ password: pass })
-                    });
-                } else {
-                    throw networkErr;
-                }
-            }
-
-            if (res.ok) {
-                const data = await res.json();
-                const token = data.token; // opaque session token, NOT the raw password
-                const remember = this.rememberAdminPass ? this.rememberAdminPass.checked : true;
-                this.setStoredPass(token, remember);
-                this.hideAuthOverlay();
-                this.showToast('Admin access verified. Welcome!', 'success');
-                this.loadTelemetry();
-            } else {
-                this.showAuthError('Incorrect passkey. Access denied.');
-            }
-        } catch (err) {
-            console.error('[Auth] Server unreachable:', err);
-            this.showAuthError('Connection error: cannot reach server. Check network connection.');
-        } finally {
-            if (this.unlockPortalBtn) {
-                this.unlockPortalBtn.disabled = false;
-                this.unlockPortalBtn.innerHTML = `
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>
-                    <span>Unlock Admin Portal</span>
-                `;
-            }
-        }
-    }
-
-    showAuthError(msg = null) {
-        if (this.authErrorMsg) {
-            const span = this.authErrorMsg.querySelector('span');
-            if (span && msg) span.textContent = msg;
-            this.authErrorMsg.style.display = 'block';
-        }
-        if (this.authCard) {
-            this.authCard.classList.remove('shake');
-            void this.authCard.offsetWidth;
-            this.authCard.classList.add('shake');
-        }
-        if (this.adminPassInput) {
-            this.adminPassInput.select();
-            this.adminPassInput.focus();
-        }
-    }
-
-    lockPortal() {
-        this.clearStoredPass();
-        this.stopPolling();
-        this.stopSyncAgeTimer();
-        // Always navigate back to overview when locking so main-content is
-        // visible (not feedback view) once the user re-authenticates.
-        document.body.classList.remove('view-feedback');
-        if (window.history && window.history.replaceState) {
-            window.history.replaceState(null, '', '#overview');
-        }
-        this.showAuthOverlay();
-        this.showToast('Admin portal locked', 'info');
-    }
-
-    initGovernanceElements() {
-        this.cfgMinVersion = document.getElementById('cfgMinVersion');
-        this.cfgLatestVersion = document.getElementById('cfgLatestVersion');
-        this.cfgDownloadUrl = document.getElementById('cfgDownloadUrl');
-        this.cfgBroadcastNotice = document.getElementById('cfgBroadcastNotice');
-        this.cfgMaintenanceMessage = document.getElementById('cfgMaintenanceMessage');
-        this.cfgMaintenanceMode = document.getElementById('cfgMaintenanceMode');
-        this.saveConfigBtn = document.getElementById('saveConfigBtn');
-        this.downloadConfigBtn = document.getElementById('downloadConfigBtn');
-        this.copyConfigBtn = document.getElementById('copyConfigBtn');
-    }
-
-    getApiUrl(route) {
-        const clean = (this.endpointUrl || 'http://localhost:8080').replace(/\/+$/, '');
-        if (clean.endsWith('/api')) {
-            return `${clean}${route}`;
-        }
-        return `${clean}/api${route}`;
-    }
-
-    async _extractErrorText(res) {
-        try {
-            const text = await res.text();
-            if (!text) return `HTTP ${res.status}`;
-            try {
-                const parsed = JSON.parse(text);
-                if (parsed && parsed.error) return String(parsed.error);
-            } catch (_) {}
-            return text;
-        } catch (_) {
-            return `HTTP ${res.status}`;
-        }
-    }
-
-    _createSnapshot() {
-        return {
-            fleetConfig: JSON.parse(JSON.stringify(this.fleetConfig)),
-            records: JSON.parse(JSON.stringify(this.records))
-        };
-    }
-
-    _restoreSnapshot(snapshot) {
-        if (!snapshot) return;
-        this.fleetConfig = snapshot.fleetConfig;
-        this.records = snapshot.records;
-        localStorage.setItem('fleet_config', JSON.stringify(this.fleetConfig, null, 2));
-        this.populateGovernanceFields();
-        this.renderMaintenanceBanner();
-        this.renderOtaPausedBanner();
-        this.renderActiveBanChips();
-        this.populateVersionFilter();
-        this.computeKPIs();
-        this.renderVersionBars();
-        this.applyFilters();
-    }
-
-    populateGovernanceFields() {
-        if (!this.cfgMinVersion) return;
-        this.cfgMinVersion.value = this.fleetConfig.min_version_code || '';
-        if (this.cfgLatestVersion) {
-            this.cfgLatestVersion.value = this.fleetConfig.latest_version_name || '';
-        }
-        if (this.cfgDownloadUrl) {
-            this.cfgDownloadUrl.value = this.fleetConfig.download_url || '';
-        }
-        if (this.cfgBroadcastNotice) {
-            this.cfgBroadcastNotice.value = this.fleetConfig.broadcast_notice || '';
-        }
-        if (this.quickBroadcastInput) {
-            this.quickBroadcastInput.value = this.fleetConfig.broadcast_notice || '';
-        }
-        if (this.cfgMaintenanceMessage) {
-            this.cfgMaintenanceMessage.value = this.fleetConfig.maintenance_message || '';
-        }
-        if (this.cfgMaintenanceMode) {
-            this.cfgMaintenanceMode.checked = !!this.fleetConfig.maintenance_mode;
-        }
-        if (this.cfgPauseUpdates) {
-            this.cfgPauseUpdates.checked = !!this.fleetConfig.pause_updates;
-        }
-        if (this.cfgNotificationsEnabled) {
-            this.cfgNotificationsEnabled.checked = this.fleetConfig.notifications_enabled !== false;
-        }
-    }
-
-    renderMaintenanceBanner() {
-        if (!this.maintenanceAlertBanner) return;
-        const isMaint = !!this.fleetConfig.maintenance_mode;
-        if (isMaint) {
-            this.maintenanceAlertBanner.style.display = 'flex';
-            if (this.maintBannerMsg) {
-                this.maintBannerMsg.textContent = this.fleetConfig.maintenance_message || 'Routine maintenance in progress.';
-            }
-        } else {
-            this.maintenanceAlertBanner.style.display = 'none';
-        }
-    }
-
-    renderOtaPausedBanner() {
-        if (!this.otaPausedAlertBanner) return;
-        const isPaused = !!this.fleetConfig.pause_updates;
-        this.otaPausedAlertBanner.style.display = isPaused ? 'flex' : 'none';
-        if (this.cfgPauseUpdates) {
-            this.cfgPauseUpdates.checked = isPaused;
-        }
-    }
-
-    async togglePauseUpdates(explicitState = null) {
-        const prevState = !!this.fleetConfig.pause_updates;
-        const nextState = explicitState !== null ? !!explicitState : !prevState;
-
-        try {
-            const res = await fetch(this.getApiUrl('/config'), {
-                method: 'POST',
-                headers: this.getAuthHeaders(),
-                body: JSON.stringify({ pause_updates: nextState })
-            });
-            if (res.status === 401) {
-                if (this.cfgPauseUpdates) this.cfgPauseUpdates.checked = prevState;
-                this.showToast('Unauthorized: Please unlock admin portal.', 'error');
-                this.lockPortal();
-                return;
-            }
-            if (!res.ok && res.status !== 401) {
-                if (this.cfgPauseUpdates) this.cfgPauseUpdates.checked = prevState;
-                const errText = await this._extractErrorText(res);
-                this.showToast(`Failed to update OTA pause state: ${errText}`, 'error');
-                return;
-            }
-            this.fleetConfig.pause_updates = nextState;
-            if (this.cfgPauseUpdates) this.cfgPauseUpdates.checked = nextState;
-            this.renderOtaPausedBanner();
-            localStorage.setItem('fleet_config', JSON.stringify(this.fleetConfig, null, 2));
-            if (nextState) {
-                this.showToast('In-app OTA updates PAUSED fleet-wide.', 'info');
-            } else {
-                this.showToast('In-app OTA updates RESUMED.', 'success');
-            }
-        } catch (e) {
-            if (this.cfgPauseUpdates) this.cfgPauseUpdates.checked = prevState;
-            this.showToast(`Failed to update OTA pause state: ${e.message}`, 'error');
-        }
-    }
-
-    openSidebar() {
-        if (this.sidebar) this.sidebar.classList.add('open');
-        if (this.sidebarOverlay) this.sidebarOverlay.classList.add('active');
-        document.body.style.overflow = 'hidden';
-    }
-
-    closeSidebar() {
-        if (this.sidebar) this.sidebar.classList.remove('open');
-        if (this.sidebarOverlay) this.sidebarOverlay.classList.remove('active');
-        document.body.style.overflow = '';
-    }
-
-    syncMobileLiveDot() {
-        if (!this.mobileLiveDot) return;
-        if (this.liveDotEl) {
-            this.mobileLiveDot.style.backgroundColor = this.liveDotEl.style.backgroundColor;
-            this.mobileLiveDot.style.boxShadow = this.liveDotEl.style.boxShadow;
-        }
-    }
-
-    setViewMode(mode) {
-        this.viewMode = mode;
-        if (this.tableViewBtn && this.cardViewBtn) {
-            if (mode === 'table') {
-                this.tableViewBtn.classList.add('active');
-                this.cardViewBtn.classList.remove('active');
-                if (this.tableContainer) this.tableContainer.style.display = 'block';
-                if (this.studentCardGrid) this.studentCardGrid.style.display = 'none';
-            } else {
-                this.cardViewBtn.classList.add('active');
-                this.tableViewBtn.classList.remove('active');
-                if (this.tableContainer) this.tableContainer.style.display = 'none';
-                if (this.studentCardGrid) this.studentCardGrid.style.display = 'grid';
-            }
-        }
-        this.renderCurrentView();
-    }
-
-    renderCurrentView() {
-        this.renderTable();
-        this.renderCards();
-    }
-
-    renderActiveBanChips() {
-        // Render Banned Devices
-        if (this.bannedDevChips) {
-            const devList = this.fleetConfig.banned_devices || [];
-            if (this.bannedDevCount) this.bannedDevCount.textContent = devList.length.toString();
-            if (devList.length === 0) {
-                this.bannedDevChips.innerHTML = '<span class="no-chips">No devices currently revoked.</span>';
-            } else {
-                this.bannedDevChips.innerHTML = devList.map(rawId => {
-                    const id = String(rawId || '').trim();
-                    const short = id.length > 22 ? id.substring(0, 10) + '...' + id.slice(-6) : id;
-                    return `
-                        <div class="ban-chip" title="Device UUID: ${escapeHtml(id)}">
-                            <span>${ICON_DEVICE} ${escapeHtml(short)}</span>
-                            <button class="btn-remove-chip" title="Restore device access" aria-label="Restore device" onclick="window.telemetryDashboard.toggleDeviceBan('${safeAttr(id)}', 'unban')">×</button>
-                        </div>
-                    `;
-                }).join('');
-            }
-        }
-
-        // Render Banned Student Accounts
-        if (this.bannedStudentChips) {
-            const studentList = this.fleetConfig.banned_students || [];
-            if (this.bannedStudentCount) this.bannedStudentCount.textContent = studentList.length.toString();
-            if (studentList.length === 0) {
-                this.bannedStudentChips.innerHTML = '<span class="no-chips">No student accounts currently banned.</span>';
-            } else {
-                this.bannedStudentChips.innerHTML = studentList.map(rawId => {
-                    const id = parseInt(rawId);
-                    return `
-                        <div class="ban-chip ban-chip-student" title="Student ID: ${id}">
-                            <span>${ICON_STUDENT} #${id}</span>
-                            <button class="btn-remove-chip" title="Unban student account" aria-label="Unban student account" onclick="window.telemetryDashboard.toggleStudentBan(${id}, 'unban')">×</button>
-                        </div>
-                    `;
-                }).join('');
-            }
-        }
-    }
-
-    updateServerLabel() {
-        if (!this.serverLabel) return;
-        const current = (this.endpointUrl || '').replace(/\/+$/, '');
-        if (current.includes('localhost') || current.includes('127.0.0.1')) {
-            this.serverLabel.textContent = 'Server: Local';
-        } else if (current.includes('vercel.app')) {
-            this.serverLabel.textContent = 'Server: Cloud';
-        } else {
-            this.serverLabel.textContent = 'Server: Custom';
-        }
-    }
-
-    switchServer() {
-        const current = (this.endpointUrl || '').replace(/\/+$/, '');
-        let nextUrl = '';
-        if (current.includes('localhost') || current.includes('127.0.0.1')) {
-            nextUrl = 'https://lloyd-erp-sand.vercel.app';
-        } else {
-            nextUrl = 'http://localhost:8080';
-        }
-        this.endpointUrl = nextUrl;
-        localStorage.setItem('telemetry_api_url', nextUrl);
-        this.updateServerLabel();
-        this.showToast(`Switched API server to ${nextUrl}`, 'info');
-        this.loadTelemetry();
-    }
-
-    showToast(message, type = 'info') {
-        if (!this.toastContainer) return;
-        const toast = document.createElement('div');
-        toast.className = `toast toast-${type}`;
-        // Use textContent to avoid XSS from any user-controlled message content
-        const span = document.createElement('span');
-        span.textContent = String(message || '');
-        toast.appendChild(span);
-        this.toastContainer.appendChild(toast);
-
-        requestAnimationFrame(() => toast.classList.add('show'));
-        setTimeout(() => {
-            toast.classList.remove('show');
-            setTimeout(() => toast.remove(), 300);
-        }, 3200);
-    }
-
-    copyToClipboard(text, label = 'Text') {
-        if (!text) return;
-        navigator.clipboard.writeText(String(text).trim()).then(() => {
-            this.showToast(`Copied ${label} to clipboard!`, 'success');
-        }).catch(() => {
-            this.showToast(`Failed to copy to clipboard`, 'error');
-        });
-    }
-
-    async saveConfig() {
-        const minVerRaw = this.cfgMinVersion ? (this.cfgMinVersion.value || '').trim() : '';
-        const latestVer = this.cfgLatestVersion ? (this.cfgLatestVersion.value || '').trim() : '';
-        const dlUrl = (this.cfgDownloadUrl ? this.cfgDownloadUrl.value : '').trim();
-        const notice = (this.cfgBroadcastNotice ? this.cfgBroadcastNotice.value : '').trim();
-        const maintMsg = (this.cfgMaintenanceMessage ? this.cfgMaintenanceMessage.value : '').trim();
-        const isMaint = this.cfgMaintenanceMode ? this.cfgMaintenanceMode.checked : false;
-        const pauseUpdates = this.cfgPauseUpdates ? this.cfgPauseUpdates.checked : false;
-        const notifEnabled = this.cfgNotificationsEnabled ? this.cfgNotificationsEnabled.checked : true;
-
-        // Build patch object only from filled fields; omit blank optional fields like download_url
-        const patch = {
-            maintenance_mode: isMaint,
-            pause_updates: pauseUpdates,
-            notifications_enabled: notifEnabled
-        };
-        if (minVerRaw !== '') {
-            const minVer = parseInt(minVerRaw, 10);
-            if (!Number.isInteger(minVer) || minVer < 0) {
-                this.showToast('Minimum Allowed Version Code must be a non-negative integer', 'error');
-                return;
-            }
-            patch.min_version_code = minVer;
-        }
-        if (latestVer !== '') {
-            patch.latest_version_name = latestVer;
-        }
-        if (dlUrl !== '') {
-            patch.download_url = dlUrl;
-        }
-        if (notice !== '') {
-            patch.broadcast_notice = notice;
-        } else if (this.fleetConfig.broadcast_notice) {
-            patch.broadcast_notice = null;
-        }
-        if (maintMsg !== '') {
-            patch.maintenance_message = maintMsg;
-        }
-
-        if (!this.endpointUrl) {
-            this.showToast('No API endpoint configured', 'error');
-            return;
-        }
-
-        try {
-            const res = await fetch(this.getApiUrl('/config'), {
-                method: 'POST',
-                headers: this.getAuthHeaders(),
-                body: JSON.stringify(patch)
-            });
-            if (res.status === 401) {
-                this.showToast('Unauthorized: Please unlock admin portal with passkey.', 'error');
-                this.lockPortal();
-                return;
-            }
-            if (!res.ok) {
-                const errText = await this._extractErrorText(res);
-                this.showToast(`Failed to save config: ${errText}`, 'error');
-                return;
-            }
-
-            const data = await res.json().catch(() => ({}));
-            const savedConfig = (data && data.config) ? data.config : patch;
-            this.fleetConfig = { ...this.fleetConfig, ...savedConfig };
-            localStorage.setItem('fleet_config', JSON.stringify(this.fleetConfig, null, 2));
-
-            this.showToast('Config saved and deployed to fleet!', 'success');
-            if (this.saveConfigBtn) {
-                const originalText = this.saveConfigBtn.innerHTML;
-                this.saveConfigBtn.innerHTML = `✓ Saved & Deployed`;
-                this.saveConfigBtn.style.background = '#84A59D';
-                setTimeout(() => {
-                    this.saveConfigBtn.innerHTML = originalText;
-                    this.saveConfigBtn.style.background = '';
-                }, 2000);
-            }
-
-            this.populateGovernanceFields();
-            this.renderMaintenanceBanner();
-            this.renderOtaPausedBanner();
-            this.renderActiveBanChips();
-            this.computeKPIs();
-            this.renderCurrentView();
-        } catch (err) {
-            console.warn('Could not sync remote config:', err);
-            this.showToast(`Failed to save config: ${err.message}`, 'error');
-        }
-    }
-
-    async deactivateMaintenance() {
-        try {
-            const res = await fetch(this.getApiUrl('/config'), {
-                method: 'POST',
-                headers: this.getAuthHeaders(),
-                body: JSON.stringify({ maintenance_mode: false })
-            });
-            if (res.status === 401) {
-                this.showToast('Unauthorized: Please unlock admin portal.', 'error');
-                this.lockPortal();
-                return;
-            }
-            if (!res.ok && res.status !== 401) {
-                const errText = await this._extractErrorText(res);
-                this.showToast(`Failed to deactivate maintenance mode: ${errText}`, 'error');
-                return;
-            }
-            this.fleetConfig.maintenance_mode = false;
-            if (this.cfgMaintenanceMode) this.cfgMaintenanceMode.checked = false;
-            localStorage.setItem('fleet_config', JSON.stringify(this.fleetConfig, null, 2));
-            this.renderMaintenanceBanner();
-            this.computeKPIs();
-            this.renderCurrentView();
-            this.showToast('Global maintenance mode deactivated! All students restored.', 'success');
-        } catch (e) {
-            this.showToast(`Failed to deactivate maintenance mode: ${e.message}`, 'error');
-        }
-    }
-
-    async pushBroadcast(noticeText = null) {
-        const text = (noticeText !== null ? noticeText : (this.quickBroadcastInput ? this.quickBroadcastInput.value : '')).trim();
-
-        try {
-            const res = await fetch(this.getApiUrl('/config'), {
-                method: 'POST',
-                headers: this.getAuthHeaders(),
-                body: JSON.stringify({ broadcast_notice: text || null })
-            });
-            if (res.status === 401) {
-                this.showToast('Unauthorized: Please unlock admin portal.', 'error');
-                this.lockPortal();
-                return;
-            }
-            if (!res.ok && res.status !== 401) {
-                const errText = await this._extractErrorText(res);
-                this.showToast(`Failed to push broadcast: ${errText}`, 'error');
-                return;
-            }
-            this.fleetConfig.broadcast_notice = text || null;
-            if (this.cfgBroadcastNotice) this.cfgBroadcastNotice.value = text;
-            if (this.quickBroadcastInput) this.quickBroadcastInput.value = text;
-            localStorage.setItem('fleet_config', JSON.stringify(this.fleetConfig, null, 2));
-            this.showToast(text ? 'Broadcast notice pushed to student dashboards!' : 'Broadcast notice cleared.', 'success');
-        } catch (e) {
-            this.showToast(`Failed to push broadcast: ${e.message}`, 'error');
-        }
-    }
-
-    async clearBroadcast() {
-        if (this.quickBroadcastInput) this.quickBroadcastInput.value = '';
-        await this.pushBroadcast('');
-    }
-
-    downloadConfig() {
-        const json = JSON.stringify(this.fleetConfig, null, 2);
-        const blob = new Blob([json], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'fleet_config.json';
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-        this.showToast('Exported fleet_config.json', 'success');
-    }
-
-    copyConfig() {
-        const json = JSON.stringify(this.fleetConfig, null, 2);
-        navigator.clipboard.writeText(json).then(() => {
-            if (this.copyConfigBtn) {
-                const originalText = this.copyConfigBtn.innerHTML;
-                this.copyConfigBtn.innerHTML = `✓ Copied!`;
-                setTimeout(() => {
-                    this.copyConfigBtn.innerHTML = originalText;
-                }, 1800);
-            }
-            this.showToast('Configuration JSON copied to clipboard', 'success');
-        });
-    }
-
-    // Direct atomic device ban/unban (Zero race condition)
-    async toggleDeviceBan(deviceId, explicitAction = null) {
-        if (!deviceId) return;
-        const id = String(deviceId).trim();
-        const currentBans = new Set((this.fleetConfig.banned_devices || []).map(d => String(d).trim()));
-        const isBanned = currentBans.has(id);
-        const action = explicitAction || (isBanned ? 'unban' : 'ban');
-        const snapshot = this._createSnapshot();
-
-        // Optimistic UI update
-        if (action === 'ban') {
-            currentBans.add(id);
-        } else {
-            currentBans.delete(id);
-        }
-        this.fleetConfig.banned_devices = Array.from(currentBans);
-        localStorage.setItem('fleet_config', JSON.stringify(this.fleetConfig, null, 2));
-
-        this.populateGovernanceFields();
-        this.renderActiveBanChips();
-        this.computeKPIs();
-        this.renderCurrentView();
-
-        try {
-            const res = await fetch(this.getApiUrl('/ban'), {
-                method: 'POST',
-                headers: this.getAuthHeaders(),
-                body: JSON.stringify({ device_id: id, action })
-            });
-            if (res.status === 401) {
-                this._restoreSnapshot(snapshot);
-                this.showToast('Unauthorized: Please unlock admin portal.', 'error');
-                this.lockPortal();
-                return;
-            }
-            if (res.ok) {
-                const data = await res.json();
-                if (Array.isArray(data.banned_devices)) {
-                    this.fleetConfig.banned_devices = data.banned_devices;
-                    localStorage.setItem('fleet_config', JSON.stringify(this.fleetConfig, null, 2));
-                    this.populateGovernanceFields();
-                    this.renderActiveBanChips();
-                    this.computeKPIs();
-                    this.renderCurrentView();
-                }
-                this.showToast(action === 'ban' ? `Device ${id} revoked successfully` : `Device ${id} restored successfully`, action === 'ban' ? 'error' : 'success');
-            } else {
-                this._restoreSnapshot(snapshot);
-                this.showToast('Action failed — restored previous state', 'error');
-            }
-        } catch (err) {
-            console.warn('Network call to /ban failed:', err);
-            this._restoreSnapshot(snapshot);
-            this.showToast('Action failed — restored previous state', 'error');
-        }
-    }
-
-    // Direct atomic student account ban/unban (Zero race condition)
-    async toggleStudentBan(studentId, explicitAction = null) {
-        if (!studentId) return;
-        const id = parseInt(studentId);
-        if (isNaN(id) || id <= 0) return;
-
-        const currentBans = new Set((this.fleetConfig.banned_students || []).map(s => parseInt(s)).filter(Boolean));
-        const isBanned = currentBans.has(id);
-        const action = explicitAction || (isBanned ? 'unban' : 'ban');
-        const snapshot = this._createSnapshot();
-
-        // Optimistic UI update
-        if (action === 'ban') {
-            currentBans.add(id);
-        } else {
-            currentBans.delete(id);
-        }
-        this.fleetConfig.banned_students = Array.from(currentBans);
-        localStorage.setItem('fleet_config', JSON.stringify(this.fleetConfig, null, 2));
-
-        this.populateGovernanceFields();
-        this.renderActiveBanChips();
-        this.computeKPIs();
-        this.renderCurrentView();
-
-        try {
-            const res = await fetch(this.getApiUrl('/ban'), {
-                method: 'POST',
-                headers: this.getAuthHeaders(),
-                body: JSON.stringify({ student_id: id, action })
-            });
-            if (res.status === 401) {
-                this._restoreSnapshot(snapshot);
-                this.showToast('Unauthorized: Please unlock admin portal.', 'error');
-                this.lockPortal();
-                return;
-            }
-            if (res.ok) {
-                const data = await res.json();
-                if (Array.isArray(data.banned_students)) {
-                    this.fleetConfig.banned_students = data.banned_students;
-                    localStorage.setItem('fleet_config', JSON.stringify(this.fleetConfig, null, 2));
-                    this.populateGovernanceFields();
-                    this.renderActiveBanChips();
-                    this.computeKPIs();
-                    this.renderCurrentView();
-                }
-                this.showToast(action === 'ban' ? `Student #${id} account banned` : `Student #${id} account restored`, action === 'ban' ? 'error' : 'success');
-            } else {
-                this._restoreSnapshot(snapshot);
-                this.showToast('Action failed — restored previous state', 'error');
-            }
-        } catch (err) {
-            console.warn('Network call to /ban failed:', err);
-            this._restoreSnapshot(snapshot);
-            this.showToast('Action failed — restored previous state', 'error');
-        }
-    }
-
-    async executeQuickRestriction(action) {
-        if (!this.quickBanInput) return;
-        const val = (this.quickBanInput.value || '').trim();
-        if (!val) {
-            this.showToast('Please enter a Student ID or Device UUID', 'error');
-            return;
-        }
-        const type = this.quickBanType ? this.quickBanType.value : 'DEVICE';
-        if (type === 'STUDENT') {
-            const parsed = parseInt(val);
-            if (isNaN(parsed) || parsed <= 0) {
-                this.showToast('Invalid Student ID (must be a positive number)', 'error');
-                return;
-            }
-            await this.toggleStudentBan(parsed, action);
-        } else {
-            await this.toggleDeviceBan(val, action);
-        }
-        this.quickBanInput.value = '';
-    }
-
-    async sendTestPing() {
-        const sampleId = 'dev-test-' + Math.random().toString(36).substring(2, 8);
-        const sampleStudentId = 28000 + Math.floor(Math.random() * 900);
-
-        const samplePayload = {
-            device_id: sampleId,
-            student_id: sampleStudentId,
-            student_name: 'Fleet Verified Student',
-            app_version: this.fleetConfig.latest_version_name || '1.0.15',
-            version_code: this.fleetConfig.min_version_code || 15,
-            os_version: 'Android 16 (API 36)',
-            device_model: 'Google Pixel 9 Pro',
-            is_test: true,
-            timestamp: new Date().toISOString()
-        };
-
-        this.showToast('Dispatching test telemetry ping...', 'info');
-        try {
-            const res = await fetch(this.getApiUrl('/telemetry'), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(samplePayload)
-            });
-            if (res.ok) {
-                this.showToast(`Test device heartbeat verified: ${sampleId}`, 'success');
-                await this.loadTelemetry();
-            } else {
-                this.showToast(`Server returned HTTP ${res.status}`, 'error');
-            }
-        } catch (err) {
-            this.showToast(`Test ping failed: ${err.message}`, 'error');
-        }
-    }
-
-    exportCsv() {
-        if (this.filteredRecords.length === 0) {
-            this.showToast('No records to export', 'info');
-            return;
-        }
-        const headers = ['Student Name', 'Student ID', 'App Version', 'Version Code', 'Device Model', 'OS Version', 'Device UUID', 'Last Active Timestamp', 'Device Status', 'Account Status'];
-        const bannedDevs = new Set(this.fleetConfig.banned_devices || []);
-        const bannedStudents = new Set((this.fleetConfig.banned_students || []).map(s => String(s)));
-
-        const rows = this.filteredRecords.map(r => {
-            const devStatus = r.device_id && bannedDevs.has(r.device_id) ? 'REVOKED' : 'AUTHORIZED';
-            const accStatus = r.student_id && bannedStudents.has(String(r.student_id)) ? 'BANNED' : 'AUTHORIZED';
-            return [
-                `"${(r.student_name || '').replace(/"/g, '""')}"`,
-                r.student_id ?? '',
-                `"${r.app_version || ''}"`,
-                r.version_code ?? '',
-                `"${(r.device_model || '').replace(/"/g, '""')}"`,
-                `"${(r.os_version || '').replace(/"/g, '""')}"`,
-                `"${r.device_id || ''}"`,
-                `"${r.timestamp || r.server_received_at || ''}"`,
-                devStatus,
-                accStatus
-            ].join(',');
-        });
-
-        const csvContent = [headers.join(','), ...rows].join('\n');
-        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `lloyd_fleet_telemetry_${new Date().toISOString().slice(0, 10)}.csv`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-        this.showToast(`Exported ${this.filteredRecords.length} records to CSV`, 'success');
-    }
-
-    async fetchFromGitHub() {
-        if (this.fetchGhBtn) {
-            this.fetchGhBtn.textContent = 'Fetching...';
-            this.fetchGhBtn.disabled = true;
-        }
-        try {
-            const res = await fetch('https://api.github.com/repos/nkpcore/lloyd-erp/releases/latest', {
-                signal: AbortSignal.timeout(5000)
-            });
-            if (!res.ok) throw new Error(`GitHub returned HTTP ${res.status}`);
-            const data = await res.json();
-            const tag = (data.tag_name || data.name || '').replace(/^[vV]/, '').trim();
-            const apkAsset = (data.assets || []).find(a => (a.name || '').toLowerCase().endsWith('.apk'));
-
-            if (tag && this.cfgLatestVersion) {
-                this.cfgLatestVersion.value = tag;
-                this.fleetConfig.latest_version_name = tag;
-            }
-            if (apkAsset && this.cfgDownloadUrl) {
-                this.cfgDownloadUrl.value = apkAsset.browser_download_url;
-                this.fleetConfig.download_url = apkAsset.browser_download_url;
-            }
-            this.showToast(`Synced latest GitHub release: v${tag}`, 'success');
-        } catch (err) {
-            this.showToast(`GitHub sync failed: ${err.message}`, 'error');
-        } finally {
-            if (this.fetchGhBtn) {
-                this.fetchGhBtn.innerHTML = `
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
-                    <span>Sync GitHub</span>
-                `;
-                this.fetchGhBtn.disabled = false;
-            }
-        }
-    }
-
-    async deleteTelemetry(deviceId) {
-        if (!deviceId) return;
-        if (!confirm(`Are you sure you want to remove device "${deviceId}" from telemetry?`)) return;
-
-        const snapshot = this._createSnapshot();
-        this.records = this.records.filter(r => r.device_id !== deviceId);
-        this.computeKPIs();
-        this.renderVersionBars();
-        this.applyFilters();
-
-        try {
-            const res = await fetch(this.getApiUrl(`/telemetry?device_id=${encodeURIComponent(deviceId)}`), {
-                method: 'DELETE',
-                headers: this.getAuthHeaders(),
-                signal: AbortSignal.timeout(5000)
-            });
-            if (res.status === 401) {
-                this._restoreSnapshot(snapshot);
-                this.showToast('Unauthorized: Please unlock admin portal.', 'error');
-                this.lockPortal();
-                return;
-            }
-            if (res.ok) {
-                this.showToast(`Removed device record`, 'success');
-            } else {
-                this._restoreSnapshot(snapshot);
-                this.showToast('Action failed — restored previous state', 'error');
-            }
-        } catch (e) {
-            this._restoreSnapshot(snapshot);
-            this.showToast('Action failed — restored previous state', 'error');
-        }
-    }
-
-    async purgeTestRecords() {
-        if (!confirm('Purge all simulated test device records from telemetry?')) return;
-
-        const snapshot = this._createSnapshot();
-        this.records = this.records.filter(r => !(
-            r.is_test === true ||
-            (r.device_id && (r.device_id.startsWith('dev-test-') || r.device_id.startsWith('dev-unit-test-') || r.device_id.includes('test')))
-        ));
-        this.computeKPIs();
-        this.renderVersionBars();
-        this.applyFilters();
-
-        try {
-            const res = await fetch(this.getApiUrl('/telemetry?purge=test'), {
-                method: 'DELETE',
-                headers: this.getAuthHeaders(),
-                signal: AbortSignal.timeout(5000)
-            });
-            if (res.status === 401) {
-                this._restoreSnapshot(snapshot);
-                this.showToast('Unauthorized: Please unlock admin portal.', 'error');
-                this.lockPortal();
-                return;
-            }
-            if (res.ok) {
-                const data = await res.json();
-                this.showToast(`Purged ${data.purged_count || 0} test records`, 'success');
-            } else {
-                this._restoreSnapshot(snapshot);
-                this.showToast('Action failed — restored previous state', 'error');
-            }
-        } catch (e) {
-            this._restoreSnapshot(snapshot);
-            this.showToast('Action failed — restored previous state', 'error');
-        }
-    }
-
-    setSort(column) {
-        if (this.sortColumn === column) {
-            this.sortDirection = this.sortDirection === 'asc' ? 'desc' : 'asc';
-        } else {
-            this.sortColumn = column;
-            this.sortDirection = (column === 'timestamp') ? 'desc' : 'asc';
-        }
-        this.updateSortIcons();
-        this.applyFilters();
-    }
-
-    updateSortIcons() {
-        ['student_name', 'student_id', 'app_version', 'timestamp'].forEach(col => {
-            const iconEl = document.getElementById(`sort-${col}`);
-            if (iconEl) {
-                if (this.sortColumn === col) {
-                    iconEl.textContent = this.sortDirection === 'asc' ? '▲' : '▼';
-                    iconEl.style.color = 'var(--brand-honey-bronze)';
-                } else {
-                    iconEl.textContent = '↕';
-                    iconEl.style.color = '';
-                }
-            }
-        });
-    }
-
-    bindEvents() {
-        if (this.lockPortalBtn) {
-            this.lockPortalBtn.addEventListener('click', () => this.lockPortal());
-        }
-
-        if (this.adminAuthForm) {
-            this.adminAuthForm.addEventListener('submit', (e) => {
-                e.preventDefault();
-                this.handleAuthSubmit();
-            });
-        }
-
-        if (this.togglePassVisibility && this.adminPassInput) {
-            this.togglePassVisibility.addEventListener('click', () => {
-                const isPassword = this.adminPassInput.type === 'password';
-                this.adminPassInput.type = isPassword ? 'text' : 'password';
-                if (this.eyeIcon) {
-                    this.eyeIcon.innerHTML = isPassword ? ICON_EYE_OFF : ICON_EYE;
-                }
-                this.togglePassVisibility.setAttribute('aria-label', isPassword ? 'Hide passkey' : 'Show passkey');
-            });
-        }
-
-        // Mobile drawer navigation listeners
-        if (this.mobileMenuToggle) {
-            this.mobileMenuToggle.addEventListener('click', () => this.openSidebar());
-        }
-        if (this.closeSidebarBtn) {
-            this.closeSidebarBtn.addEventListener('click', () => this.closeSidebar());
-        }
-        if (this.sidebarOverlay) {
-            this.sidebarOverlay.addEventListener('click', () => this.closeSidebar());
-        }
-        if (this.mobileRefreshBtn) {
-            this.mobileRefreshBtn.addEventListener('click', () => {
-                const icon = this.mobileRefreshBtn.querySelector('.refresh-icon');
-                if (icon) icon.classList.add('spinning');
-                this.loadTelemetry().finally(() => {
-                    setTimeout(() => {
-                        if (icon) icon.classList.remove('spinning');
-                    }, 600);
-                });
-            });
-        }
-        if (this.mobileLockBtn) {
-            this.mobileLockBtn.addEventListener('click', () => this.lockPortal());
-        }
-
-        // OTA pause controls
-        if (this.resumeOtaBtn) {
-            this.resumeOtaBtn.addEventListener('click', () => this.togglePauseUpdates(false));
-        }
-        if (this.cfgPauseUpdates) {
-            this.cfgPauseUpdates.addEventListener('change', () => this.togglePauseUpdates(this.cfgPauseUpdates.checked));
-        }
-
-        // View Mode Switcher (Table vs Mobile Cards)
-        if (this.tableViewBtn) {
-            this.tableViewBtn.addEventListener('click', () => this.setViewMode('table'));
-        }
-        if (this.cardViewBtn) {
-            this.cardViewBtn.addEventListener('click', () => this.setViewMode('card'));
-        }
-
-        if (this.switchServerBtn) {
-            this.switchServerBtn.addEventListener('click', () => this.switchServer());
-        }
-
-        if (this.deactivateMaintBtn) {
-            this.deactivateMaintBtn.addEventListener('click', () => this.deactivateMaintenance());
-        }
-
-        if (this.quickBroadcastBtn) {
-            this.quickBroadcastBtn.addEventListener('click', () => this.pushBroadcast());
-        }
-        if (this.clearBroadcastBtn) {
-            this.clearBroadcastBtn.addEventListener('click', () => this.clearBroadcast());
-        }
-        if (this.quickBroadcastInput) {
-            this.quickBroadcastInput.addEventListener('keydown', (e) => {
-                if (e.key === 'Enter') this.pushBroadcast();
-            });
-        }
-
-        if (this.configBtn) {
-            this.configBtn.addEventListener('click', () => {
-                const current = this.endpointUrl || 'http://localhost:8080';
-                const entered = prompt('Telemetry Server URL (Default: https://lloyd-erp-sand.vercel.app or http://localhost:8080):', current);
-                if (entered !== null) {
-                    const cleaned = entered.trim();
-                    if (cleaned) {
-                        localStorage.setItem('telemetry_api_url', cleaned);
-                        this.endpointUrl = cleaned;
-                    } else {
-                        localStorage.removeItem('telemetry_api_url');
-                        const isHttp = typeof window !== 'undefined' && window.location.protocol.startsWith('http');
-                        this.endpointUrl = isHttp ? window.location.origin : 'http://localhost:8080';
-                    }
-                    this.updateServerLabel();
-                    this.loadTelemetry();
-                }
-            });
-        }
-
-        if (this.saveConfigBtn) {
-            this.saveConfigBtn.addEventListener('click', () => this.saveConfig());
-        }
-        if (this.downloadConfigBtn) {
-            this.downloadConfigBtn.addEventListener('click', () => this.downloadConfig());
-        }
-        if (this.copyConfigBtn) {
-            this.copyConfigBtn.addEventListener('click', () => this.copyConfig());
-        }
-        if (this.pingBtn) {
-            this.pingBtn.addEventListener('click', () => this.sendTestPing());
-        }
-        if (this.exportCsvBtn) {
-            this.exportCsvBtn.addEventListener('click', () => this.exportCsv());
-        }
-        if (this.purgeTestsBtn) {
-            this.purgeTestsBtn.addEventListener('click', () => this.purgeTestRecords());
-        }
-        if (this.fetchGhBtn) {
-            this.fetchGhBtn.addEventListener('click', () => this.fetchFromGitHub());
-        }
-
-        // Table column sorting listeners
-        document.querySelectorAll('.sortable-th').forEach(th => {
-            th.addEventListener('click', () => {
-                const col = th.getAttribute('data-sort');
-                if (col) this.setSort(col);
-            });
-        });
-
-        // Dual quick restriction actions
-        if (this.quickBanBtn) {
-            this.quickBanBtn.addEventListener('click', () => this.executeQuickRestriction('ban'));
-        }
-        if (this.quickUnbanBtn) {
-            this.quickUnbanBtn.addEventListener('click', () => this.executeQuickRestriction('unban'));
-        }
-        if (this.quickBanInput) {
-            this.quickBanInput.addEventListener('keydown', (e) => {
-                if (e.key === 'Enter') this.executeQuickRestriction('ban');
-            });
-        }
-
-        if (this.refreshBtn) {
-            this.refreshBtn.addEventListener('click', () => {
-                const icon = this.refreshBtn.querySelector('.refresh-icon');
-                if (icon) icon.classList.add('spinning');
-                this.loadTelemetry().finally(() => {
-                    setTimeout(() => {
-                        if (icon) icon.classList.remove('spinning');
-                    }, 600);
-                });
-            });
-        }
-
-        // Debounced search for smooth 60fps typing without layout jitter
-        if (this.searchInput) {
-            this.searchInput.addEventListener('input', () => {
-                clearTimeout(this.searchDebounceTimer);
-                this.searchDebounceTimer = setTimeout(() => this.applyFilters(), 150);
-            });
-        }
-        if (this.statusFilter) {
-            this.statusFilter.addEventListener('change', () => this.applyFilters());
-        }
-        if (this.versionFilter) {
-            this.versionFilter.addEventListener('change', () => this.applyFilters());
-        }
-
-        window.addEventListener('resize', () => {
-            if (window.innerWidth >= 1024) {
-                this.closeSidebar();
-            }
-        });
-
-        if (typeof document !== 'undefined') {
-            document.addEventListener('visibilitychange', () => {
-                if (document.visibilityState === 'hidden') {
-                    this.stopPolling();
-                    this.stopSyncAgeTimer();
-                } else if (this.getStoredPass()) {
-                    this.loadTelemetry();
-                    this.startPolling();
-                    this.startSyncAgeTimer();
-                }
-            });
-        }
-    }
-
-    startPolling() {
-        if (this.pollTimer) return;
-        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-        this.pollTimer = setInterval(() => this.loadTelemetry(), 12000);
-    }
-
-    stopPolling() {
-        if (this.pollTimer) {
-            clearInterval(this.pollTimer);
-            this.pollTimer = null;
-        }
-    }
-
-    startSyncAgeTimer() {
-        if (this.syncAgeTimer) return;
-        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-        this.syncAgeTimer = setInterval(() => this.updateSyncStatusText(), 1000);
-    }
-
-    stopSyncAgeTimer() {
-        if (this.syncAgeTimer) {
-            clearInterval(this.syncAgeTimer);
-            this.syncAgeTimer = null;
-        }
-    }
-
-    updateSyncStatusText() {
-        if (!this.syncStatusEl || !this.baseSyncStatusText) return;
-        if (this.lastSyncAt) {
-            const secs = Math.max(0, Math.floor((Date.now() - this.lastSyncAt) / 1000));
-            this.syncStatusEl.textContent = `${this.baseSyncStatusText} · Updated ${secs} seconds ago`;
-        } else {
-            this.syncStatusEl.textContent = this.baseSyncStatusText;
-        }
-    }
-
-    async loadTelemetry() {
-        if (this.isFetching) return;
-        this.isFetching = true;
-
-        const base = (this.endpointUrl || 'http://localhost:8080').replace(/\/+$/, '');
-
-        // Candidate URLs to auto-connect (supports direct file:// browsing and web deployments)
-        const candidates = [];
-        if (typeof window !== 'undefined' && window.location.origin && window.location.origin.startsWith('http')) {
-            candidates.push(window.location.origin);
-        }
-        if (base && !candidates.includes(base)) {
-            candidates.push(base);
-        }
-        if (!candidates.includes('https://lloyd-erp-sand.vercel.app')) {
-            candidates.push('https://lloyd-erp-sand.vercel.app');
-        }
-        if (!candidates.includes('http://localhost:8080')) {
-            candidates.push('http://localhost:8080');
-        }
-
-        let connectedUrl = null;
-        let configOk = false;
-        let telemetryOk = false;
-        let isAuthError = false;
-
-        for (const candidate of candidates) {
-            let candConfigOk = false;
-            let candTelemetryOk = false;
-
-            // Synchronize remote admin config (includes banned_devices / banned_students)
-            try {
-                const cfgUrl = candidate + (candidate.includes('/api') ? '/config/admin' : '/api/config/admin');
-                const cfgRes = await fetch(cfgUrl, {
-                    headers: this.getAuthHeaders(),
-                    signal: AbortSignal.timeout(6000)
-                });
-                if (cfgRes.status === 401) {
-                    connectedUrl = candidate;
-                    isAuthError = true;
-                    break;
-                }
-                if (cfgRes.ok) {
-                    const remoteCfg = await cfgRes.json();
-                    this.fleetConfig = { ...this.fleetConfig, ...remoteCfg };
-                    localStorage.setItem('fleet_config', JSON.stringify(this.fleetConfig, null, 2));
-                    this.populateGovernanceFields();
-                    this.renderMaintenanceBanner();
-                    this.renderOtaPausedBanner();
-                    this.renderActiveBanChips();
-                    candConfigOk = true;
-                }
-            } catch (e) { }
-
-            // Fetch telemetry heartbeats
-            try {
-                const telUrl = candidate + (candidate.includes('/api') ? '/telemetry' : '/api/telemetry');
-                const res = await fetch(telUrl, {
-                    headers: this.getAuthHeaders(),
-                    signal: AbortSignal.timeout(6000)
-                });
-                if (res.status === 401) {
-                    connectedUrl = candidate;
-                    isAuthError = true;
-                    break;
-                }
-                if (res.ok) {
-                    this.records = await res.json();
-                    candTelemetryOk = true;
-                }
-            } catch (err) { }
-
-            if (candConfigOk || candTelemetryOk) {
-                connectedUrl = candidate;
-                configOk = candConfigOk;
-                telemetryOk = candTelemetryOk;
-                break;
-            }
-        }
-
-        this.isFetching = false;
-
-        if (isAuthError) {
-            this.clearStoredPass();
-            this.stopPolling();
-            this.stopSyncAgeTimer();
-            this.baseSyncStatusText = '';
-            this.lastSyncAt = null;
-            this.showAuthOverlay();
-            this.showAuthError('Session expired. Please re-enter your admin passkey.');
-            if (this.syncStatusEl) {
-                this.syncStatusEl.textContent = 'Auth Required';
-                this.syncStatusEl.style.color = '#F6BD60';
-            }
-            if (this.liveDotEl) {
-                this.liveDotEl.style.backgroundColor = '#F6BD60';
-                this.liveDotEl.style.boxShadow = '0 0 8px #F6BD60';
-            }
-            this.syncMobileLiveDot();
-            return;
-        }
-
-        if (connectedUrl && configOk && telemetryOk) {
-            this.endpointUrl = connectedUrl;
-            this.updateServerLabel();
-            this.lastSyncAt = Date.now();
-            this.baseSyncStatusText = `Connected (${connectedUrl.replace(/^https?:\/\//, '')})`;
-            this.updateSyncStatusText();
-            this.startSyncAgeTimer();
-            if (this.syncStatusEl) {
-                this.syncStatusEl.style.color = '#84A59D';
-            }
-            if (this.liveDotEl) {
-                this.liveDotEl.style.backgroundColor = '#84A59D';
-                this.liveDotEl.style.boxShadow = '0 0 8px #84A59D';
-            }
-        } else if (connectedUrl && configOk && !telemetryOk) {
-            this.endpointUrl = connectedUrl;
-            this.updateServerLabel();
-            this.baseSyncStatusText = 'Config OK · Telemetry unavailable';
-            this.updateSyncStatusText();
-            if (this.syncStatusEl) {
-                this.syncStatusEl.style.color = '#F6BD60';
-            }
-            if (this.liveDotEl) {
-                this.liveDotEl.style.backgroundColor = '#F6BD60';
-                this.liveDotEl.style.boxShadow = '0 0 8px #F6BD60';
-            }
-        } else if (connectedUrl && !configOk && telemetryOk) {
-            this.endpointUrl = connectedUrl;
-            this.updateServerLabel();
-            this.lastSyncAt = Date.now();
-            this.baseSyncStatusText = 'Telemetry OK · Config unavailable';
-            this.updateSyncStatusText();
-            this.startSyncAgeTimer();
-            if (this.syncStatusEl) {
-                this.syncStatusEl.style.color = '#F6BD60';
-            }
-            if (this.liveDotEl) {
-                this.liveDotEl.style.backgroundColor = '#F6BD60';
-                this.liveDotEl.style.boxShadow = '0 0 8px #F6BD60';
-            }
-        } else {
-            this.baseSyncStatusText = '';
-            this.stopSyncAgeTimer();
-            if (this.syncStatusEl) {
-                const isCloud = typeof window !== 'undefined' && window.location.protocol === 'https:';
-                this.syncStatusEl.textContent = isCloud ? 'Connecting to Fleet Server...' : 'Server Offline (Start server.js)';
-                this.syncStatusEl.style.color = '#F28482';
-            }
-            if (this.liveDotEl) {
-                this.liveDotEl.style.backgroundColor = '#F28482';
-                this.liveDotEl.style.boxShadow = '0 0 8px #F28482';
-            }
-        }
-        this.syncMobileLiveDot();
-
-        this.populateVersionFilter();
-        this.computeKPIs();
-        this.renderVersionBars();
-        this.renderMaintenanceBanner();
-        this.renderOtaPausedBanner();
-        this.renderActiveBanChips();
-        this.applyFilters();
-
-        // Setup background polling if visible and not already started
-        this.startPolling();
-    }
-
-    populateVersionFilter() {
-        if (!this.versionFilter) return;
-        const uniqueVersions = [...new Set(this.records.map(r => r.app_version).filter(Boolean))].sort(compareSemverDesc);
-        const currentVal = this.versionFilter.value;
-        this.versionFilter.innerHTML = '<option value="ALL">All Versions</option>';
-        uniqueVersions.forEach(ver => {
-            const opt = document.createElement('option');
-            opt.value = ver;
-            opt.textContent = ver;
-            this.versionFilter.appendChild(opt);
-        });
-        if (uniqueVersions.includes(currentVal)) {
-            this.versionFilter.value = currentVal;
-        }
-    }
-
-    computeKPIs() {
-        const prodRecords = this.records.filter(r => r && r.is_test !== true);
-        const total = prodRecords.length;
-        if (this.totalUsersEl) this.totalUsersEl.textContent = total.toLocaleString();
-
-        const oneDayAgo = Date.now() - (24 * 60 * 60 * 1000);
-        const activeToday = prodRecords.filter(r => {
-            const t = r.timestamp || r.server_received_at;
-            return t && new Date(t).getTime() >= oneDayAgo;
-        }).length;
-        if (this.activeTodayEl) this.activeTodayEl.textContent = activeToday.toLocaleString();
-
-        // Calculate latest version and adoption rate purely from live production telemetry
-        const versionCounts = {};
-        prodRecords.forEach(r => {
-            if (r.app_version) {
-                versionCounts[r.app_version] = (versionCounts[r.app_version] || 0) + 1;
-            }
-        });
-
-        const sortedVersions = Object.keys(versionCounts).sort(compareSemverDesc);
-        const latestVer = sortedVersions[0] || this.fleetConfig.latest_version_name || '--';
-        const latestCount = versionCounts[latestVer] || 0;
-        const adoptionPercent = total > 0 && latestVer !== '--' ? Math.round((latestCount / total) * 100) : 0;
-
-        if (this.latestVersionEl) this.latestVersionEl.textContent = latestVer;
-        if (this.adoptionRateEl) {
-            this.adoptionRateEl.textContent = total > 0 ? `${adoptionPercent}% of fleet running ${latestVer}` : 'No active fleet telemetry yet';
-        }
-
-        // Modern OS share (API 34+)
-        const modernCount = prodRecords.filter(r => {
-            const os = r.os_version || '';
-            return os.includes('API 34') || os.includes('API 35') || os.includes('API 36') ||
-                os.includes('Android 14') || os.includes('Android 15') || os.includes('Android 16');
-        }).length;
-        const modernPercent = total > 0 ? Math.round((modernCount / total) * 100) : 0;
-        if (this.osDominanceEl) this.osDominanceEl.textContent = total > 0 ? `${modernPercent}%` : '--';
-
-        // Restricted count
-        const bannedDevCount = (this.fleetConfig.banned_devices || []).length;
-        const bannedStudentCount = (this.fleetConfig.banned_students || []).length;
-        const totalRestrictions = bannedDevCount + bannedStudentCount;
-        if (this.restrictedCountEl) {
-            this.restrictedCountEl.textContent = totalRestrictions.toString();
-        }
-        if (this.restrictedSubEl) {
-            this.restrictedSubEl.textContent = `${bannedDevCount} devices • ${bannedStudentCount} accounts`;
-        }
-    }
-
-    renderVersionBars() {
-        if (!this.versionBarsEl) return;
-        const prodRecords = this.records.filter(r => r && r.is_test !== true);
-        const versionCounts = {};
-        prodRecords.forEach(r => {
-            if (r.app_version) {
-                versionCounts[r.app_version] = (versionCounts[r.app_version] || 0) + 1;
-            }
-        });
-
-        const sortedKeys = Object.keys(versionCounts).sort(compareSemverDesc);
-        const sorted = sortedKeys.map(ver => [ver, versionCounts[ver]]);
-        const total = prodRecords.length || 0;
-
-        this.versionBarsEl.innerHTML = '';
-        if (sorted.length === 0) {
-            this.versionBarsEl.innerHTML = `
-                <div style="color: var(--text-secondary); font-size: 13px; text-align: center; padding: 24px 0;">
-                    No version adoption telemetry records yet.
-                </div>
-            `;
-            return;
-        }
-
-        sorted.forEach(([ver, count]) => {
-            const pct = total > 0 ? Math.round((count / total) * 100) : 0;
-            const item = document.createElement('div');
-            item.className = 'version-bar-item';
-            item.innerHTML = `
-                <div class="version-bar-labels">
-                    <strong>${escapeHtml(ver)}</strong>
-                    <span>${count} devices (${pct}%)</span>
-                </div>
-                <div class="bar-track">
-                    <div class="bar-fill" style="width: ${pct}%"></div>
-                </div>
-            `;
-            this.versionBarsEl.appendChild(item);
-        });
-    }
-
-    applyFilters() {
-        const query = (this.searchInput.value || '').trim().toLowerCase();
-        const verFilter = this.versionFilter ? this.versionFilter.value : 'ALL';
-        const statFilter = this.statusFilter ? this.statusFilter.value : 'ALL';
-        const oneDayAgo = Date.now() - (24 * 60 * 60 * 1000);
-        const bannedDevSet = new Set((this.fleetConfig.banned_devices || []).map(d => String(d).trim()));
-        const bannedStudentSet = new Set((this.fleetConfig.banned_students || []).map(s => String(s).trim()));
-        const minVerCode = parseInt(this.fleetConfig.min_version_code) || 1;
-
-        this.filteredRecords = this.records.filter(r => {
-            const matchesVer = verFilter === 'ALL' || r.app_version === verFilter;
-            const matchesQuery = !query ||
-                (r.student_name && r.student_name.toLowerCase().includes(query)) ||
-                (r.student_id && r.student_id.toString().includes(query)) ||
-                (r.device_id && r.device_id.toLowerCase().includes(query)) ||
-                (r.device_model && r.device_model.toLowerCase().includes(query)) ||
-                (r.app_version && r.app_version.toLowerCase().includes(query));
-
-            const isDevBanned = r.device_id && bannedDevSet.has(String(r.device_id).trim());
-            const isStudentBanned = r.student_id && bannedStudentSet.has(String(r.student_id).trim());
-            const isOnline = (r.timestamp || r.server_received_at) && (new Date(r.timestamp || r.server_received_at).getTime() >= oneDayAgo);
-            const isOutdated = r.version_code && (parseInt(r.version_code) < minVerCode);
-
-            let matchesStatus = true;
-            if (statFilter === 'ACTIVE') matchesStatus = isOnline && !isDevBanned && !isStudentBanned;
-            else if (statFilter === 'IDLE') matchesStatus = !isOnline && !isDevBanned && !isStudentBanned;
-            else if (statFilter === 'REVOKED_DEVICE') matchesStatus = isDevBanned;
-            else if (statFilter === 'BANNED_STUDENT') matchesStatus = isStudentBanned;
-            else if (statFilter === 'OUTDATED') matchesStatus = isOutdated;
-
-            return matchesVer && matchesQuery && matchesStatus;
-        });
-
-        // Apply interactive column sorting
-        this.filteredRecords.sort((a, b) => {
-            if (this.sortColumn === 'student_name') {
-                const valA = (a.student_name || '').toLowerCase();
-                const valB = (b.student_name || '').toLowerCase();
-                return this.sortDirection === 'asc' ? valA.localeCompare(valB) : valB.localeCompare(valA);
-            } else if (this.sortColumn === 'student_id') {
-                const valA = parseInt(a.student_id) || 0;
-                const valB = parseInt(b.student_id) || 0;
-                return this.sortDirection === 'asc' ? valA - valB : valB - valA;
-            } else if (this.sortColumn === 'app_version') {
-                const cmp = compareSemverDesc(a.app_version, b.app_version);
-                return this.sortDirection === 'asc' ? -cmp : cmp;
-            } else { // timestamp
-                const valA = (a.timestamp || a.server_received_at) ? new Date(a.timestamp || a.server_received_at).getTime() : 0;
-                const valB = (b.timestamp || b.server_received_at) ? new Date(b.timestamp || b.server_received_at).getTime() : 0;
-                return this.sortDirection === 'asc' ? valA - valB : valB - valA;
-            }
-        });
-
-        this.renderCurrentView();
-    }
-
-    renderTable() {
-        if (!this.tableBodyEl) return;
-        if (this.tableCountEl) {
-            this.tableCountEl.textContent = `(${this.filteredRecords.length} records)`;
-        }
-
-        if (this.records.length === 0) {
-            this.tableBodyEl.innerHTML = `
-                <tr>
-                    <td colspan="8" style="text-align: center; padding: 48px 16px; color: var(--text-secondary);">
-                        <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="var(--brand-honey-bronze)" stroke-width="1.8" style="margin-bottom: 8px;"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.2 19.1 19.1"/></svg>
-                        <strong style="display: block; font-size: 15px; color: var(--text-primary); margin-bottom: 6px;">No Active Fleet Devices Registered Yet</strong>
-                        <span style="font-size: 13px;">Open the Lloyd ERP Android app or click "Test Ping" above to dispatch telemetry into the live fleet stream.</span>
-                    </td>
-                </tr>
-            `;
-            return;
-        }
-
-        if (this.filteredRecords.length === 0) {
-            this.tableBodyEl.innerHTML = `
-                <tr>
-                    <td colspan="8" class="loading-cell">No student records match the search filter.</td>
-                </tr>
-            `;
-            return;
-        }
-
-        const oneDayAgo = Date.now() - (24 * 60 * 60 * 1000);
-        const bannedDevSet = new Set((this.fleetConfig.banned_devices || []).map(d => String(d).trim()));
-        const bannedStudentSet = new Set((this.fleetConfig.banned_students || []).map(s => String(s).trim()));
-        const minVerCode = parseInt(this.fleetConfig.min_version_code) || 1;
-
-        this.tableBodyEl.innerHTML = this.filteredRecords.map(r => {
-            const lastActiveTime = (r.timestamp || r.server_received_at) ? new Date(r.timestamp || r.server_received_at).getTime() : 0;
-            const isOnline = lastActiveTime >= oneDayAgo;
-            const timeAgoStr = lastActiveTime > 0 ? this.formatTimeAgo(lastActiveTime) : 'Never';
-            const fullDateStr = lastActiveTime > 0 ? new Date(lastActiveTime).toLocaleString() : 'N/A';
-
-            const isDevBanned = r.device_id && bannedDevSet.has(String(r.device_id).trim());
-            const isStudentBanned = r.student_id && bannedStudentSet.has(String(r.student_id).trim());
-            const isOutdated = r.version_code && (parseInt(r.version_code) < minVerCode);
-
-            const studentName = escapeHtml(r.student_name || 'Student');
-            const initials = r.student_name
-                ? r.student_name.split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase()
-                : 'ST';
-
-            const deviceId = String(r.device_id || '').trim();
-            const shortId = deviceId.length > 20 ? deviceId.substring(0, 16) + '...' : deviceId;
-            const studentId = r.student_id ? parseInt(r.student_id) : null;
-
-            return `
-                <tr>
-                    <td>
-                        <div class="student-col">
-                            <div class="avatar-circle">${escapeHtml(initials)}</div>
-                            <div>
-                                <strong>${studentName}</strong>
-                                <small style="display:block; color:var(--text-secondary); font-size:11px;">
-                                    UUID: <span style="font-family:'JetBrains Mono',monospace;">${escapeHtml(shortId || '--')}</span>
-                                    ${deviceId ? `<button class="copy-inline" title="Copy Full UUID" aria-label="Copy Full UUID" onclick="window.telemetryDashboard.copyToClipboard('${safeAttr(deviceId)}', 'Device UUID')">${ICON_COPY}</button>` : ''}
-                                </small>
-                            </div>
-                        </div>
-                    </td>
-                    <td>
-                        <code>${studentId !== null ? studentId : '--'}</code>
-                        ${studentId !== null ? `<button class="copy-inline" title="Copy Student ID" aria-label="Copy Student ID" onclick="window.telemetryDashboard.copyToClipboard('${studentId}', 'Student ID')">${ICON_COPY}</button>` : ''}
-                    </td>
-                    <td>
-                        <span class="version-pill">${escapeHtml(r.app_version || '--')}</span>
-                        ${isOutdated ? '<span class="status-badge status-outdated" style="margin-left:4px;" title="Below minimum allowed version">Outdated</span>' : ''}
-                    </td>
-                    <td>${escapeHtml(r.device_model || 'Unknown')}</td>
-                    <td><small style="color: var(--text-secondary)">${escapeHtml(r.os_version || 'Android')}</small></td>
-                    <td title="${escapeHtml(fullDateStr)}">${escapeHtml(timeAgoStr)}</td>
-                    <td>
-                        <div class="badges-wrap">
-                            ${isDevBanned
-                    ? '<span class="status-badge status-revoked">● Device Revoked</span>'
-                    : `<span class="status-badge ${isOnline ? 'status-online' : 'status-offline'}">● ${isOnline ? 'Active' : 'Idle'}</span>`
-                }
-                            ${isStudentBanned ? '<span class="status-badge status-banned">● Account Banned</span>' : ''}
-                        </div>
-                    </td>
-                    <td>
-                        <div class="actions-cluster">
-                            ${deviceId ? (
-                    isDevBanned
-                        ? `<button class="btn-action btn-restore" onclick="window.telemetryDashboard.toggleDeviceBan('${safeAttr(deviceId)}', 'unban')">Restore Device</button>`
-                        : `<button class="btn-action btn-revoke" onclick="window.telemetryDashboard.toggleDeviceBan('${safeAttr(deviceId)}', 'ban')">Revoke Device</button>`
-                ) : ''}
-                            ${studentId ? (
-                    isStudentBanned
-                        ? `<button class="btn-action btn-unban-student" onclick="window.telemetryDashboard.toggleStudentBan(${studentId}, 'unban')">Unban Account</button>`
-                        : `<button class="btn-action btn-ban-student" onclick="window.telemetryDashboard.toggleStudentBan(${studentId}, 'ban')">Ban Account</button>`
-                ) : ''}
-                            ${deviceId ? `<button class="btn-action btn-delete-row" title="Delete record from telemetry" aria-label="Delete record" onclick="window.telemetryDashboard.deleteTelemetry('${safeAttr(deviceId)}')">${ICON_TRASH}</button>` : ''}
-                        </div>
-                    </td>
-                </tr>
-            `;
-        }).join('');
-    }
-
-    renderCards() {
-        if (!this.studentCardGrid) return;
-
-        if (this.records.length === 0) {
-            this.studentCardGrid.innerHTML = `
-                <div style="grid-column: 1 / -1; text-align: center; padding: 48px 16px; color: var(--text-secondary); background: var(--bg-surface-elevated); border-radius: var(--radius-lg); border: 1px dashed var(--border-color);">
-                    <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="var(--brand-honey-bronze)" stroke-width="1.8" style="margin-bottom: 8px;"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.2 19.1 19.1"/></svg>
-                    <strong style="display: block; font-size: 15px; color: var(--text-primary); margin-bottom: 6px;">No Active Fleet Devices Registered Yet</strong>
-                    <span style="font-size: 13px;">Open the Lloyd ERP Android app or click "Test Ping" above to dispatch telemetry into the live fleet stream.</span>
-                </div>
-            `;
-            return;
-        }
-
-        if (this.filteredRecords.length === 0) {
-            this.studentCardGrid.innerHTML = `
-                <div style="grid-column: 1 / -1; text-align: center; padding: 36px 16px; color: var(--text-secondary); background: var(--bg-surface-elevated); border-radius: var(--radius-lg);">
-                    No student records match the search filter.
-                </div>
-            `;
-            return;
-        }
-
-        const oneDayAgo = Date.now() - (24 * 60 * 60 * 1000);
-        const bannedDevSet = new Set((this.fleetConfig.banned_devices || []).map(d => String(d).trim()));
-        const bannedStudentSet = new Set((this.fleetConfig.banned_students || []).map(s => String(s).trim()));
-        const minVerCode = parseInt(this.fleetConfig.min_version_code) || 1;
-
-        this.studentCardGrid.innerHTML = this.filteredRecords.map(r => {
-            const lastActiveTime = (r.timestamp || r.server_received_at) ? new Date(r.timestamp || r.server_received_at).getTime() : 0;
-            const isOnline = lastActiveTime >= oneDayAgo;
-            const timeAgoStr = lastActiveTime > 0 ? this.formatTimeAgo(lastActiveTime) : 'Never';
-            const fullDateStr = lastActiveTime > 0 ? new Date(lastActiveTime).toLocaleString() : 'N/A';
-
-            const isDevBanned = r.device_id && bannedDevSet.has(String(r.device_id).trim());
-            const isStudentBanned = r.student_id && bannedStudentSet.has(String(r.student_id).trim());
-            const isOutdated = r.version_code && (parseInt(r.version_code) < minVerCode);
-
-            const studentName = escapeHtml(r.student_name || 'Student');
-            const initials = r.student_name
-                ? r.student_name.split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase()
-                : 'ST';
-
-            const deviceId = String(r.device_id || '').trim();
-            const shortId = deviceId.length > 22 ? deviceId.substring(0, 14) + '...' + deviceId.slice(-6) : deviceId;
-            const studentId = r.student_id ? parseInt(r.student_id) : null;
-
-            return `
-                <div class="student-card">
-                    <div class="student-card-header">
-                        <div class="student-card-profile">
-                            <div class="avatar-circle">${escapeHtml(initials)}</div>
-                            <div class="student-card-name-wrap">
-                                <div class="student-card-name" title="${studentName}">${studentName}</div>
-                                <div class="student-card-id">
-                                    <span>#${studentId !== null ? studentId : '--'}</span>
-                                    ${studentId !== null ? `<button class="copy-inline" title="Copy Student ID" aria-label="Copy Student ID" onclick="window.telemetryDashboard.copyToClipboard('${studentId}', 'Student ID')">${ICON_COPY}</button>` : ''}
-                                </div>
-                            </div>
-                        </div>
-                        <div class="student-card-badges">
-                            ${isDevBanned
-                    ? '<span class="status-badge status-revoked">● Device Revoked</span>'
-                    : `<span class="status-badge ${isOnline ? 'status-online' : 'status-offline'}">● ${isOnline ? 'Active' : 'Idle'}</span>`
-                }
-                            ${isStudentBanned ? '<span class="status-badge status-banned">● Account Banned</span>' : ''}
-                        </div>
-                    </div>
-
-                    <div class="student-card-meta">
-                        <div class="meta-item">
-                            <span class="meta-label">App Version</span>
-                            <span class="meta-val">
-                                <span class="version-pill">${escapeHtml(r.app_version || '--')}</span>
-                                ${isOutdated ? '<span class="status-badge status-outdated" style="margin-left:4px;" title="Below minimum allowed version">Outdated</span>' : ''}
-                            </span>
-                        </div>
-                        <div class="meta-item">
-                            <span class="meta-label">Last Active</span>
-                            <span class="meta-val" title="${escapeHtml(fullDateStr)}">${escapeHtml(timeAgoStr)}</span>
-                        </div>
-                        <div class="meta-item">
-                            <span class="meta-label">Device</span>
-                            <span class="meta-val">${escapeHtml(r.device_model || 'Unknown')}</span>
-                        </div>
-                        <div class="meta-item">
-                            <span class="meta-label">OS Version</span>
-                            <span class="meta-val">${escapeHtml(r.os_version || 'Android')}</span>
-                        </div>
-                        <div class="meta-item meta-uuid">
-                            <div style="min-width:0; overflow:hidden; text-overflow:ellipsis;">
-                                <span class="meta-label" style="display:block;">Device UUID</span>
-                                <span style="color:var(--text-secondary);">${escapeHtml(shortId || '--')}</span>
-                            </div>
-                            ${deviceId ? `<button class="copy-inline" title="Copy Full UUID" aria-label="Copy Full UUID" onclick="window.telemetryDashboard.copyToClipboard('${safeAttr(deviceId)}', 'Device UUID')">${ICON_COPY}</button>` : ''}
-                        </div>
-                    </div>
-
-                    <div class="student-card-actions">
-                        ${deviceId ? (
-                    isDevBanned
-                        ? `<button class="btn-action btn-restore" onclick="window.telemetryDashboard.toggleDeviceBan('${safeAttr(deviceId)}', 'unban')">Restore Device</button>`
-                        : `<button class="btn-action btn-revoke" onclick="window.telemetryDashboard.toggleDeviceBan('${safeAttr(deviceId)}', 'ban')">Revoke Device</button>`
-                ) : ''}
-                        ${studentId ? (
-                    isStudentBanned
-                        ? `<button class="btn-action btn-unban-student" onclick="window.telemetryDashboard.toggleStudentBan(${studentId}, 'unban')">Unban Account</button>`
-                        : `<button class="btn-action btn-ban-student" onclick="window.telemetryDashboard.toggleStudentBan(${studentId}, 'ban')">Ban Account</button>`
-                ) : ''}
-                        ${deviceId ? `<button class="btn-action btn-delete-row" title="Delete record from telemetry" aria-label="Delete record" onclick="window.telemetryDashboard.deleteTelemetry('${safeAttr(deviceId)}')">${ICON_TRASH}</button>` : ''}
-                    </div>
-                </div>
-            `;
-        }).join('');
-    }
-
-    formatTimeAgo(timestamp) {
-        const diffMs = Date.now() - timestamp;
-        const diffMins = Math.floor(diffMs / (60 * 1000));
-        if (diffMins < 1) return 'Just now';
-        if (diffMins < 60) return `${diffMins}m ago`;
-        const diffHours = Math.floor(diffMins / 60);
-        if (diffHours < 24) return `${diffHours}h ago`;
-        const diffDays = Math.floor(diffHours / 24);
-        return `${diffDays}d ago`;
-    }
-}
-
-// Initialize on DOM load
-document.addEventListener('DOMContentLoaded', () => {
-    window.telemetryDashboard = new TelemetryDashboard();
-    window.feedbackPanel = new FeedbackPanel(window.telemetryDashboard);
-    initSectionNav();
-});
-
-// ─── Section Navigation ───────────────────────────────────────────────────────
-
-function initSectionNav() {
-    const navLinks = document.querySelectorAll('.nav-menu .nav-item');
-
-    function setActiveLink(targetId) {
-        navLinks.forEach(link => {
-            const href = (link.getAttribute('href') || '').replace('#', '');
-            link.classList.toggle('active', href === targetId);
-        });
-    }
-
-    function navigateTo(targetId, updateHistory = true) {
-        if (!targetId || targetId === 'overview') {
-            document.body.classList.remove('view-feedback');
-            setActiveLink('overview');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-        } else if (targetId === 'feedback') {
-            document.body.classList.add('view-feedback');
-            setActiveLink('feedback');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-            if (window.feedbackPanel) {
-                window.feedbackPanel.loadIfNeeded();
-            }
-        } else if (['users', 'governance', 'releases'].includes(targetId)) {
-            document.body.classList.remove('view-feedback');
-            setActiveLink(targetId);
-            const targetEl = document.getElementById(targetId);
-            if (targetEl) {
-                targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            }
-        }
-
-        if (updateHistory && window.history && window.history.pushState) {
-            window.history.pushState(null, '', `#${targetId}`);
-        }
-    }
-
-    navLinks.forEach(link => {
-        link.addEventListener('click', e => {
-            const href = (link.getAttribute('href') || '').replace('#', '');
-            if (href) {
-                e.preventDefault();
-                navigateTo(href);
-                // Close sidebar on mobile
-                const sidebar = document.getElementById('sidebar');
-                if (sidebar) sidebar.classList.remove('open');
-                const overlay = document.getElementById('sidebarOverlay');
-                if (overlay) overlay.style.display = 'none';
-            }
-        });
-    });
-
-    // Update active nav link on scroll when on dashboard view
-    const observerSections = ['releases', 'governance', 'users'];
-    if (typeof IntersectionObserver !== 'undefined') {
-        const scrollObserver = new IntersectionObserver((entries) => {
-            if (document.body.classList.contains('view-feedback')) return;
-            entries.forEach(entry => {
-                if (entry.isIntersecting) {
-                    setActiveLink(entry.target.id);
-                }
-            });
-        }, { rootMargin: '-20% 0px -70% 0px' });
-
-        observerSections.forEach(id => {
-            const el = document.getElementById(id);
-            if (el) scrollObserver.observe(el);
-        });
-    }
-
-    // Handle initial hash on load — always start on overview/main view
-    // (avoids blank screen if hash=#feedback was left from a previous session)
-    const hash = window.location.hash.replace('#', '');
-    if (hash && ['users', 'governance', 'releases'].includes(hash)) {
-        navigateTo(hash, false);
+const DEFAULT_FLAGS = {
+  simulator: true,
+  receipts: true,
+  syllabus: true,
+  widget_studio: true,
+  appearance: true,
+  auto_ota: true,
+};
+
+const VIEW_META = {
+  overview: ['Overview', 'Live fleet health, version adoption, and privacy-safe device signals'],
+  fleet: ['Users & devices', 'Search, inspect, ban, export, or clean student device records'],
+  controls: ['App controls', 'Version gates, remote feature flags, broadcasts, and sync tuning'],
+  restrictions: ['Restrictions', 'Manage revoked device UUIDs and banned student accounts atomically'],
+  feedback: ['Feedback', 'Triage student feedback reports stored directly on your fleet server'],
+  system: ['System health', 'Backend engine diagnostics, API endpoint switcher, and test tools'],
+};
+
+const PAGE_SIZE = 50;
+const POLL_MS = 30_000;
+
+class LloydAdminConsole {
+  constructor() {
+    this.view = 'overview';
+    this.records = [];
+    this.filtered = [];
+    this.feedback = [];
+    this.health = null;
+    this.config = this._loadStoredConfig();
+    this.savedConfigJson = '';
+    this.sortCol = 'timestamp';
+    this.sortDir = 'desc';
+    this.page = 1;
+    this.fleetMode = window.innerWidth < 768 ? 'cards' : 'table';
+    this.isFetching = false;
+    this.pollTimer = null;
+    this.searchTimer = null;
+    this.inspectedId = null;
+    this.activeFbId = null;
+
+    const isHttp = window.location.protocol.startsWith('http');
+    let storedUrl = localStorage.getItem('telemetry_api_url');
+    if (window.location.protocol === 'https:' && storedUrl && storedUrl.startsWith('http://')) {
+      storedUrl = null;
+      localStorage.removeItem('telemetry_api_url');
+    }
+    this.endpointUrl = storedUrl || (isHttp ? window.location.origin : 'http://localhost:8080');
+
+    this._applyTheme(localStorage.getItem('lloyd_admin_theme') || 'light');
+    this._bindEvents();
+    this._updateServerLabel();
+    this._populateControls();
+    this._renderBans();
+    this._updateDirtyState();
+
+    if (this._getToken()) {
+      this._hideAuth();
+      this.refreshAll();
     } else {
-        // Default: ensure main-content is always visible on fresh load
-        document.body.classList.remove('view-feedback');
-        setActiveLink('overview');
+      this._showAuth();
     }
+  }
 
-    // Support browser back/forward buttons and direct hash changes safely
-    window.addEventListener('hashchange', () => {
-        const h = (window.location.hash || '').replace('#', '');
-        navigateTo(h || 'overview', false);
-    });
-    window.addEventListener('popstate', () => {
-        const h = (window.location.hash || '').replace('#', '');
-        navigateTo(h || 'overview', false);
-    });
-}
+  _defaultConfig() {
+    return {
+      min_version_code: 1,
+      min_recommended_version_code: 0,
+      latest_version_name: null,
+      download_url: '',
+      sha256: '',
+      ota_channel: 'stable',
+      banned_students: [],
+      banned_devices: [],
+      broadcast_notice: '',
+      broadcast_severity: 'info',
+      broadcast_expires_at: null,
+      maintenance_mode: false,
+      maintenance_message: 'Lloyd ERP service is currently undergoing routine maintenance.',
+      pause_updates: false,
+      notifications_enabled: true,
+      telemetry_enabled: true,
+      feedback_enabled: true,
+      force_refresh_interval_min: 60,
+      default_goal: 75,
+      support_url: '',
+      feature_flags: { ...DEFAULT_FLAGS },
+    };
+  }
 
-// ─── FeedbackPanel ────────────────────────────────────────────────────────────
-
-class FeedbackPanel {
-    constructor(dashboard) {
-        this.dashboard = dashboard; // reference for auth headers & toast
-        this.items = [];
-        this.loaded = false;
-        this.currentItem = null;
-
-        this.cardsEl = document.getElementById('fbCards');
-        this.emptyEl = document.getElementById('fbEmpty');
-        this.totalEl = document.getElementById('fbTotal');
-        this.newCountEl = document.getElementById('fbNewCount');
-        this.actEl = document.getElementById('fbActionedCount');
-        this.closedEl = document.getElementById('fbClosedCount');
-        this.badgeEl = document.getElementById('feedbackBadge');
-        this.modalEl = document.getElementById('fbModal');
-        this.modalBody = document.getElementById('fbModalContent');
-        this.statusSel = document.getElementById('fbStatusFilter');
-        this.categorySel = document.getElementById('fbCategoryFilter');
-        this.refreshBtn = document.getElementById('fbRefreshBtn');
-
-        if (this.refreshBtn) this.refreshBtn.addEventListener('click', () => this.load());
-        if (this.statusSel) this.statusSel.addEventListener('change', () => this.render());
-        if (this.categorySel) this.categorySel.addEventListener('change', () => this.render());
-        if (this.modalEl) {
-            this.modalEl.addEventListener('click', e => {
-                if (e.target === this.modalEl) this.closeModal();
-            });
-        }
-    }
-
-    loadIfNeeded() {
-        if (!this.loaded) this.load();
-    }
-
-    async load() {
-        if (!this.dashboard) return;
-        const headers = this.dashboard.getAuthHeaders();
-        const url = this.dashboard.getApiUrl('/feedback') + '?limit=200';
-        try {
-            if (this.refreshBtn) {
-                this.refreshBtn.disabled = true;
-                this.refreshBtn.querySelector('svg').classList.add('spinning');
-            }
-            const res = await fetch(url, { headers });
-            if (res.status === 401) {
-                this.dashboard.lockPortal();
-                return;
-            }
-            if (!res.ok && res.status !== 401) {
-                const errText = await this.dashboard._extractErrorText(res);
-                this.dashboard.showToast(`Failed to load feedback: ${errText}`, 'error');
-                return;
-            }
-            const data = await res.json();
-            if (!data || !Array.isArray(data.feedback)) {
-                this.dashboard.showToast('Invalid feedback payload received from server', 'error');
-                return;
-            }
-            this.items = data.feedback;
-            this.loaded = true;
-            this.render();
-        } catch (err) {
-            console.error('[FeedbackPanel] load error:', err);
-            this.dashboard.showToast('Failed to load feedback', 'error');
-        } finally {
-            if (this.refreshBtn) {
-                this.refreshBtn.disabled = false;
-                this.refreshBtn.querySelector('svg').classList.remove('spinning');
-            }
-        }
-    }
-
-    render() {
-        let filtered = [...this.items];
-        const statusF = this.statusSel ? this.statusSel.value : '';
-        const catF = this.categorySel ? this.categorySel.value : '';
-        if (statusF) filtered = filtered.filter(f => f.status === statusF);
-        if (catF) filtered = filtered.filter(f => f.category === catF);
-
-        // Stats (always from full list)
-        const newC = this.items.filter(f => f.status === 'new').length;
-        const actC = this.items.filter(f => f.status === 'actioned').length;
-        const closedC = this.items.filter(f => f.status === 'closed').length;
-        if (this.totalEl) this.totalEl.textContent = this.items.length;
-        if (this.newCountEl) this.newCountEl.textContent = newC;
-        if (this.actEl) this.actEl.textContent = actC;
-        if (this.closedEl) this.closedEl.textContent = closedC;
-
-        // Badge in nav
-        if (this.badgeEl) {
-            if (newC > 0) { this.badgeEl.textContent = newC; this.badgeEl.style.display = 'inline-block'; }
-            else { this.badgeEl.style.display = 'none'; }
-        }
-
-        if (!this.cardsEl) return;
-        if (filtered.length === 0) {
-            this.cardsEl.innerHTML = '';
-            if (this.emptyEl) this.emptyEl.style.display = 'block';
-            return;
-        }
-        if (this.emptyEl) this.emptyEl.style.display = 'none';
-
-        this.cardsEl.innerHTML = filtered.map(f => this._cardHtml(f)).join('');
-    }
-
-    _statusBadge(status) {
-        const map = {
-            new: 'background:#ff6b35;color:#fff',
-            read: 'background:#6c757d;color:#fff',
-            actioned: 'background:#0d6efd;color:#fff',
-            closed: 'background:#198754;color:#fff'
+  _loadStoredConfig() {
+    try {
+      const raw = JSON.parse(localStorage.getItem('fleet_config') || 'null');
+      if (raw && typeof raw === 'object') {
+        return {
+          ...this._defaultConfig(),
+          ...raw,
+          feature_flags: { ...DEFAULT_FLAGS, ...(raw.feature_flags || {}) },
         };
-        return `<span style="font-size:11px;font-weight:600;padding:2px 8px;border-radius:20px;${map[status] || ''}">${escapeHtml(status)}</span>`;
+      }
+    } catch (_) {}
+    return this._defaultConfig();
+  }
+
+  _persistConfig() {
+    localStorage.setItem('fleet_config', JSON.stringify(this.config));
+  }
+
+  _getToken() {
+    return sessionStorage.getItem('lloyd_admin_token') || localStorage.getItem('lloyd_admin_token') || '';
+  }
+
+  _setToken(token, remember) {
+    sessionStorage.setItem('lloyd_admin_token', token);
+    if (remember) localStorage.setItem('lloyd_admin_token', token);
+    else localStorage.removeItem('lloyd_admin_token');
+  }
+
+  _clearToken() {
+    sessionStorage.removeItem('lloyd_admin_token');
+    localStorage.removeItem('lloyd_admin_token');
+  }
+
+  _api(route) {
+    const clean = (this.endpointUrl || 'http://localhost:8080').replace(/\/+$/, '');
+    return clean.endsWith('/api') ? `${clean}${route}` : `${clean}/api${route}`;
+  }
+
+  _headers(includeJson = true) {
+    const h = { Authorization: `Bearer ${this._getToken()}`, Accept: 'application/json' };
+    if (includeJson) h['Content-Type'] = 'application/json';
+    return h;
+  }
+
+  _applyTheme(mode) {
+    const resolved = mode === 'dark' ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', resolved);
+    localStorage.setItem('lloyd_admin_theme', resolved);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', resolved === 'dark' ? '#0D0F10' : '#F4F6F5');
+    const icon = document.getElementById('themeIcon');
+    if (icon) {
+      icon.innerHTML = resolved === 'dark'
+        ? '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4"/>'
+        : '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
+    }
+  }
+
+  _toast(msg, kind = 'info') {
+    const wrap = document.getElementById('toastContainer');
+    if (!wrap) return;
+    const el = document.createElement('div');
+    el.className = `toast ${kind === 'error' ? 'toast-error' : kind === 'success' ? 'toast-success' : ''}`;
+    el.textContent = msg;
+    wrap.appendChild(el);
+    setTimeout(() => el.remove(), 3400);
+  }
+
+  _showAuth() {
+    document.getElementById('adminAuthOverlay').hidden = false;
+    document.getElementById('authErrorMsg').hidden = true;
+    setTimeout(() => document.getElementById('adminPassInput')?.focus(), 80);
+  }
+
+  _hideAuth() {
+    document.getElementById('adminAuthOverlay').hidden = true;
+  }
+
+  _updateServerLabel() {
+    const cur = this.endpointUrl || '';
+    const label = cur.includes('localhost') || cur.includes('127.0.0.1')
+      ? 'Local'
+      : cur.includes('vercel.app')
+        ? 'Cloud'
+        : 'Custom';
+    document.getElementById('serverLabel').textContent = label;
+    document.getElementById('hEndpoint').textContent = cur;
+  }
+
+  _setSyncState(text, status = 'online') {
+    document.getElementById('syncStatus').textContent = text;
+    const dot = document.getElementById('liveDot');
+    dot.className = `status-dot ${status}`;
+  }
+
+  _switchView(viewId) {
+    if (!VIEW_META[viewId]) return;
+    this.view = viewId;
+    document.querySelectorAll('.nav-link').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.view === viewId);
+    });
+    document.querySelectorAll('.view').forEach(sec => {
+      sec.classList.toggle('active', sec.id === `view-${viewId}`);
+    });
+    document.getElementById('viewTitle').textContent = VIEW_META[viewId][0];
+    document.getElementById('viewSubtitle').textContent = VIEW_META[viewId][1];
+    document.getElementById('sidebar').classList.remove('open');
+    document.getElementById('sidebarBackdrop').classList.remove('open');
+    if (history.replaceState) history.replaceState(null, '', `#${viewId}`);
+  }
+
+  _bindEvents() {
+    // Nav
+    document.getElementById('railNav').addEventListener('click', e => {
+      const btn = e.target.closest('.nav-link');
+      if (btn) this._switchView(btn.dataset.view);
+    });
+    const hash = location.hash.replace('#', '');
+    if (VIEW_META[hash]) this._switchView(hash);
+
+    document.getElementById('openSidebarBtn').addEventListener('click', () => {
+      document.getElementById('sidebar').classList.add('open');
+      document.getElementById('sidebarBackdrop').classList.add('open');
+    });
+    const closeSidebar = () => {
+      document.getElementById('sidebar').classList.remove('open');
+      document.getElementById('sidebarBackdrop').classList.remove('open');
+    };
+    document.getElementById('closeSidebarBtn').addEventListener('click', closeSidebar);
+    document.getElementById('sidebarBackdrop').addEventListener('click', closeSidebar);
+
+    // Topbar
+    document.getElementById('themeToggleBtn').addEventListener('click', () => {
+      const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      this._applyTheme(next);
+    });
+    document.getElementById('refreshBtn').addEventListener('click', () => this.refreshAll(true));
+    document.getElementById('lockPortalBtn').addEventListener('click', () => this.lockPortal());
+    document.getElementById('serverChip').addEventListener('click', () => this._toggleServer());
+
+    // Auth
+    document.getElementById('adminAuthForm').addEventListener('submit', e => {
+      e.preventDefault();
+      this._submitAuth();
+    });
+    document.getElementById('togglePassVisibility').addEventListener('click', () => {
+      const inp = document.getElementById('adminPassInput');
+      inp.type = inp.type === 'password' ? 'text' : 'password';
+    });
+
+    // Banners
+    document.getElementById('deactivateMaintBtn').addEventListener('click', () => this._quickPatchConfig({ maintenance_mode: false }, 'Maintenance mode turned off'));
+    document.getElementById('resumeOtaBtn').addEventListener('click', () => this._quickPatchConfig({ pause_updates: false }, 'OTA updates resumed'));
+
+    // Fleet filters & pagination
+    document.getElementById('fleetSearch').addEventListener('input', () => {
+      clearTimeout(this.searchTimer);
+      this.searchTimer = setTimeout(() => { this.page = 1; this._applyFilters(); }, 120);
+    });
+    ['statusFilter', 'versionFilter', 'layoutFilter'].forEach(id => {
+      document.getElementById(id).addEventListener('change', () => { this.page = 1; this._applyFilters(); });
+    });
+    document.getElementById('tableViewBtn').addEventListener('click', () => this._setFleetMode('table'));
+    document.getElementById('cardViewBtn').addEventListener('click', () => this._setFleetMode('cards'));
+    document.getElementById('prevPageBtn').addEventListener('click', () => { if (this.page > 1) { this.page -= 1; this._renderFleet(); } });
+    document.getElementById('nextPageBtn').addEventListener('click', () => {
+      const maxP = Math.max(1, Math.ceil(this.filtered.length / PAGE_SIZE));
+      if (this.page < maxP) { this.page += 1; this._renderFleet(); }
+    });
+    document.querySelectorAll('.data-table th.sortable').forEach(th => {
+      th.addEventListener('click', () => {
+        const col = th.dataset.sort;
+        if (this.sortCol === col) this.sortDir = this.sortDir === 'asc' ? 'desc' : 'asc';
+        else { this.sortCol = col; this.sortDir = col === 'timestamp' ? 'desc' : 'asc'; }
+        this._applyFilters();
+      });
+    });
+    document.getElementById('exportCsvBtn').addEventListener('click', () => this._exportCsv());
+    document.getElementById('purgeTestsBtn').addEventListener('click', () => this._purgeTests());
+
+    // Delegated fleet table/card actions
+    const onFleetClick = e => {
+      const act = e.target.closest('[data-action]');
+      if (act) {
+        e.stopPropagation();
+        const op = act.dataset.action;
+        if (op === 'device-ban') this._mutateBan({ deviceId: act.dataset.deviceId, action: act.dataset.banOp });
+        else if (op === 'student-ban') this._mutateBan({ studentId: Number(act.dataset.studentId), action: act.dataset.banOp });
+        else if (op === 'delete-tel') this._deleteTelemetry(act.dataset.deviceId);
+        else if (op === 'copy') this._copy(act.dataset.copyVal, act.dataset.copyLabel);
+        return;
+      }
+      const row = e.target.closest('[data-inspect-id]');
+      if (row) this._openInspector(row.dataset.inspectId);
+    };
+    document.getElementById('tableBody').addEventListener('click', onFleetClick);
+    document.getElementById('studentCardGrid').addEventListener('click', onFleetClick);
+
+    // Controls dirty tracking
+    const controlIds = [
+      'cfgMinVersion', 'cfgRecVersion', 'cfgLatestVersion', 'cfgOtaChannel', 'cfgDownloadUrl', 'cfgSha256',
+      'cfgPauseUpdates', 'cfgBroadcastNotice', 'cfgBroadcastSeverity', 'cfgBroadcastExpires',
+      'cfgNotificationsEnabled', 'cfgTelemetryEnabled', 'cfgFeedbackEnabled', 'cfgMaintenanceMode',
+      'cfgSyncInterval', 'cfgDefaultGoal', 'cfgSupportUrl', 'cfgMaintenanceMessage',
+      ...Object.keys(DEFAULT_FLAGS).map(k => `flag_${k}`),
+    ];
+    controlIds.forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener('input', () => this._updateDirtyState());
+      if (el) el.addEventListener('change', () => this._updateDirtyState());
+    });
+    document.getElementById('saveConfigBtn').addEventListener('click', () => this._saveControls());
+    document.getElementById('revertConfigBtn').addEventListener('click', () => { this._populateControls(); this._updateDirtyState(); });
+    document.getElementById('fetchGhBtn').addEventListener('click', () => this._syncGitHub());
+    document.getElementById('quickBroadcastBtn').addEventListener('click', () => {
+      const msg = document.getElementById('cfgBroadcastNotice').value.trim();
+      const sev = document.getElementById('cfgBroadcastSeverity').value;
+      const expRaw = document.getElementById('cfgBroadcastExpires').value;
+      const exp = expRaw ? new Date(expRaw).toISOString() : null;
+      this._quickPatchConfig({ broadcast_notice: msg || null, broadcast_severity: sev, broadcast_expires_at: exp }, msg ? 'Broadcast pushed' : 'Broadcast cleared');
+    });
+    document.getElementById('clearBroadcastBtn').addEventListener('click', () => {
+      document.getElementById('cfgBroadcastNotice').value = '';
+      document.getElementById('cfgBroadcastExpires').value = '';
+      this._quickPatchConfig({ broadcast_notice: null, broadcast_expires_at: null }, 'Broadcast cleared');
+    });
+    document.getElementById('copyConfigBtn').addEventListener('click', () => this._copy(JSON.stringify(this.config, null, 2), 'Config JSON'));
+    document.getElementById('downloadConfigBtn').addEventListener('click', () => this._downloadJson());
+
+    // Restrictions
+    document.getElementById('quickBanBtn').addEventListener('click', () => this._quickManualBan('ban'));
+    document.getElementById('quickUnbanBtn').addEventListener('click', () => this._quickManualBan('unban'));
+    const onChipClick = e => {
+      const btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      if (btn.dataset.action === 'device-ban') this._mutateBan({ deviceId: btn.dataset.deviceId, action: 'unban' });
+      if (btn.dataset.action === 'student-ban') this._mutateBan({ studentId: Number(btn.dataset.studentId), action: 'unban' });
+    };
+    document.getElementById('bannedDevChips').addEventListener('click', onChipClick);
+    document.getElementById('bannedStudentChips').addEventListener('click', onChipClick);
+
+    // Feedback
+    document.getElementById('fbSearch').addEventListener('input', () => this._renderFeedback());
+    document.getElementById('fbStatusFilter').addEventListener('change', () => this._renderFeedback());
+    document.getElementById('fbCategoryFilter').addEventListener('change', () => this._renderFeedback());
+    document.getElementById('fbRefreshBtn').addEventListener('click', () => this._loadFeedback());
+    document.getElementById('fbCards').addEventListener('click', e => {
+      const row = e.target.closest('[data-fb-id]');
+      if (row) this._openFeedbackDrawer(row.dataset.fbId);
+    });
+    document.getElementById('fbModalContent').addEventListener('click', e => {
+      const stBtn = e.target.closest('[data-fb-status]');
+      if (stBtn) this._patchFeedback(stBtn.dataset.fbOwner, { status: stBtn.dataset.fbStatus });
+      const saveBtn = e.target.closest('[data-fb-save]');
+      if (saveBtn) {
+        const notes = document.getElementById('fbNotesInput')?.value || '';
+        this._patchFeedback(saveBtn.dataset.fbSave, { admin_notes: notes });
+      }
+      const delBtn = e.target.closest('[data-fb-del]');
+      if (delBtn) this._deleteFeedback(delBtn.dataset.fbDel);
+    });
+
+    // Drawers
+    document.getElementById('inspCloseBtn').addEventListener('click', () => this._closeDrawers());
+    document.getElementById('inspectorBackdrop').addEventListener('click', () => this._closeDrawers());
+    document.getElementById('fbModalClose').addEventListener('click', () => this._closeDrawers());
+    document.getElementById('fbBackdrop').addEventListener('click', () => this._closeDrawers());
+    document.getElementById('inspectorBody').addEventListener('click', e => {
+      const btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      if (btn.dataset.action === 'device-ban') this._mutateBan({ deviceId: btn.dataset.deviceId, action: btn.dataset.banOp });
+      else if (btn.dataset.action === 'student-ban') this._mutateBan({ studentId: Number(btn.dataset.studentId), action: btn.dataset.banOp });
+      else if (btn.dataset.action === 'delete-tel') this._deleteTelemetry(btn.dataset.deviceId);
+      else if (btn.dataset.action === 'copy') this._copy(btn.dataset.copyVal, btn.dataset.copyLabel);
+    });
+
+    // System
+    document.getElementById('configBtn').addEventListener('click', () => this._promptCustomServer());
+    document.getElementById('pingBtn').addEventListener('click', () => this._sendTestPing());
+    document.getElementById('healthCheckBtn').addEventListener('click', () => this._loadHealth(true));
+
+    // Visibility-aware polling
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && this._getToken()) {
+        this.refreshAll();
+        this._startPolling();
+      } else {
+        this._stopPolling();
+      }
+    });
+
+    // Keyboard shortcuts
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape') { this._closeDrawers(); return; }
+      const tag = (document.activeElement?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (!this._getToken()) return;
+      if (e.key === '/') {
+        e.preventDefault();
+        this._switchView(this.view === 'feedback' ? 'feedback' : 'fleet');
+        document.getElementById(this.view === 'feedback' ? 'fbSearch' : 'fleetSearch')?.focus();
+      } else if (e.key === 'r' || e.key === 'R') {
+        this.refreshAll(true);
+      } else if (e.key === 't' || e.key === 'T') {
+        const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        this._applyTheme(next);
+      }
+    });
+  }
+
+  _startPolling() {
+    this._stopPolling();
+    this.pollTimer = setInterval(() => {
+      if (document.visibilityState === 'visible' && this._getToken()) this.refreshAll(false);
+    }, POLL_MS);
+  }
+
+  _stopPolling() {
+    if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
+  }
+
+  async _submitAuth() {
+    const inp = document.getElementById('adminPassInput');
+    const err = document.getElementById('authErrorMsg');
+    const btn = document.getElementById('unlockPortalBtn');
+    const pass = (inp.value || '').trim();
+    if (!pass) return;
+    btn.disabled = true;
+    btn.textContent = 'Checking…';
+    err.hidden = true;
+    try {
+      const res = await fetch(this._api('/auth'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ password: pass }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        this._setToken(data.token, document.getElementById('rememberAdminPass').checked);
+        inp.value = '';
+        this._hideAuth();
+        this._toast('Console unlocked', 'success');
+        this.refreshAll();
+      } else {
+        err.textContent = res.status === 429
+          ? 'Too many attempts. Wait before trying again.'
+          : 'Incorrect passkey. Access denied.';
+        err.hidden = false;
+        const card = document.getElementById('authCard');
+        card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake');
+      }
+    } catch (_) {
+      err.textContent = 'Server unreachable. Check network or API URL.';
+      err.hidden = false;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Unlock console';
+    }
+  }
+
+  lockPortal() {
+    this._clearToken();
+    this._stopPolling();
+    this._closeDrawers();
+    this._showAuth();
+    this._toast('Console locked');
+  }
+
+  async refreshAll(manual = false) {
+    if (this.isFetching || !this._getToken()) return;
+    this.isFetching = true;
+    const icon = document.querySelector('#refreshBtn .spin-icon');
+    if (icon) icon.classList.add('spinning');
+    this._setSyncState('Syncing…', 'online');
+    try {
+      const [cfgRes, telRes, fbRes, healthRes] = await Promise.allSettled([
+        fetch(this._api('/config/admin'), { headers: this._headers(false) }),
+        fetch(this._api('/telemetry'), { headers: this._headers(false) }),
+        fetch(this._api('/feedback?limit=200'), { headers: this._headers(false) }),
+        fetch(this._api('/health'), { headers: { Accept: 'application/json' } }),
+      ]);
+
+      for (const r of [cfgRes, telRes, fbRes]) {
+        if (r.status === 'fulfilled' && r.value.status === 401) {
+          this.lockPortal();
+          this._toast('Session expired. Sign in again.', 'error');
+          return;
+        }
+      }
+
+      if (cfgRes.status === 'fulfilled' && cfgRes.value.ok) {
+        const data = await cfgRes.value.json();
+        this.config = {
+          ...this._defaultConfig(),
+          ...data,
+          feature_flags: { ...DEFAULT_FLAGS, ...(data.feature_flags || {}) },
+        };
+        this._persistConfig();
+        if (!this._isDirty()) this._populateControls();
+        this._renderBans();
+        this._renderBanners();
+      }
+      if (telRes.status === 'fulfilled' && telRes.value.ok) {
+        const rows = await telRes.value.json();
+        this.records = Array.isArray(rows) ? rows : [];
+      }
+      if (fbRes.status === 'fulfilled' && fbRes.value.ok) {
+        const data = await fbRes.value.json();
+        this.feedback = Array.isArray(data.feedback) ? data.feedback : [];
+      }
+      if (healthRes.status === 'fulfilled' && healthRes.value.ok) {
+        this.health = await healthRes.value.json();
+        this._renderHealth();
+      }
+
+      this._populateVersionFilter();
+      this._renderOverview();
+      this._applyFilters();
+      this._renderFeedback();
+      this._updateNavBadges();
+      this._setSyncState(`Synced ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`, 'online');
+      this._startPolling();
+      if (manual) this._toast('Fleet data refreshed', 'success');
+    } catch (_) {
+      this._setSyncState('Sync failed', 'error');
+      this._toast('Failed to refresh fleet data', 'error');
+    } finally {
+      this.isFetching = false;
+      if (icon) icon.classList.remove('spinning');
+    }
+  }
+
+  _updateNavBadges() {
+    const prodCount = this.records.filter(r => r && !r.is_test).length;
+    document.getElementById('navFleetCount').textContent = String(prodCount);
+    const banCount = (this.config.banned_devices || []).length + (this.config.banned_students || []).length;
+    const banEl = document.getElementById('navBanCount');
+    banEl.textContent = String(banCount);
+    banEl.hidden = banCount === 0;
+    const fbNew = this.feedback.filter(f => f.status === 'new').length;
+    const fbEl = document.getElementById('navFeedbackCount');
+    fbEl.textContent = String(fbNew);
+    fbEl.hidden = fbNew === 0;
+  }
+
+  _renderBanners() {
+    const maint = Boolean(this.config.maintenance_mode);
+    document.getElementById('maintenanceBanner').hidden = !maint;
+    document.getElementById('maintenanceBannerMsg').textContent = this.config.maintenance_message || 'Maintenance active';
+    document.getElementById('otaPausedBanner').hidden = !this.config.pause_updates;
+  }
+
+  _renderOverview() {
+    const prod = this.records.filter(r => r && !r.is_test);
+    const now = Date.now();
+    const day = 86_400_000;
+    const versionCounts = {};
+    const osCounts = {};
+    const layoutCounts = {};
+    const themeCounts = {};
+    const sectionCounts = {};
+    const dayBuckets = new Array(7).fill(0);
+    const goalBuckets = [0, 0, 0, 0, 0]; // <50, 50-69, 70-79, 80-89, 90-100
+    let active24 = 0, active7 = 0, modernOs = 0;
+    let syncReported = 0, syncOk = 0;
+    let v2Count = 0, lockOn = 0, notifOn = 0, widgetOn = 0;
+    let goalSum = 0, goalCount = 0;
+
+    for (const r of prod) {
+      const ts = new Date(r.timestamp || r.server_received_at || 0).getTime();
+      const age = now - ts;
+      if (ts > 0 && age < day) active24++;
+      if (ts > 0 && age < day * 7) {
+        active7++;
+        const idx = 6 - Math.min(6, Math.max(0, Math.floor(age / day)));
+        dayBuckets[idx]++;
+      }
+      const ver = r.app_version || 'Unknown';
+      versionCounts[ver] = (versionCounts[ver] || 0) + 1;
+      const osRaw = String(r.os_version || 'Unknown');
+      const osKey = osRaw.split('.')[0].slice(0, 16) || 'Unknown';
+      osCounts[osKey] = (osCounts[osKey] || 0) + 1;
+      if (/Android\s*(14|15|16|17)/i.test(osRaw) || Number(r.sdk_int) >= 34) modernOs++;
+
+      if (r.home_layout) { v2Count++; layoutCounts[r.home_layout] = (layoutCounts[r.home_layout] || 0) + 1; }
+      if (r.theme_mode) themeCounts[r.theme_mode] = (themeCounts[r.theme_mode] || 0) + 1;
+      if (r.section) sectionCounts[r.section] = (sectionCounts[r.section] || 0) + 1;
+      if (r.app_lock_enabled === true) lockOn++;
+      if (r.notifications_enabled === true) notifOn++;
+      if (r.widget_enabled === true) widgetOn++;
+      if (typeof r.last_sync_ok === 'boolean') { syncReported++; if (r.last_sync_ok) syncOk++; }
+      if (typeof r.attendance_goal === 'number') {
+        const g = r.attendance_goal;
+        goalSum += g; goalCount++;
+        if (g < 50) goalBuckets[0]++;
+        else if (g < 70) goalBuckets[1]++;
+        else if (g < 80) goalBuckets[2]++;
+        else if (g < 90) goalBuckets[3]++;
+        else goalBuckets[4]++;
+      }
     }
 
-    _catBadge(cat) {
-        return `<span style="font-size:11px;padding:2px 7px;border-radius:20px;background:rgba(255,255,255,.08);color:var(--text-muted)">${escapeHtml(cat)}</span>`;
-    }
+    const verKeys = Object.keys(versionCounts).sort(compareSemverDesc);
+    const latest = this.config.latest_version_name || verKeys[0] || '—';
+    const latestCount = latest !== '—' ? (versionCounts[latest] || 0) : 0;
+    const adoptPct = prod.length ? Math.round((latestCount / prod.length) * 100) : 0;
+    const restricted = (this.config.banned_devices || []).length + (this.config.banned_students || []).length;
+    const fbNew = this.feedback.filter(f => f.status === 'new').length;
 
-    _cardHtml(f) {
-        const date = f.submitted_at ? new Date(f.submitted_at).toLocaleString() : '—';
-        const sid = f.student_id ? `<span style="font-size:11px;color:var(--text-muted)">Student: ${escapeHtml(f.student_id)}</span>` : '';
-        const ver = f.app_version ? `<span style="font-size:11px;color:var(--text-muted)">v${escapeHtml(f.app_version)}</span>` : '';
-        const msg = escapeHtml(f.message || '').slice(0, 180) + (f.message && f.message.length > 180 ? '…' : '');
+    document.getElementById('kpiTotal').textContent = String(prod.length);
+    document.getElementById('kpiTotalSub').textContent = `${this.records.length - prod.length} test pings excluded`;
+    document.getElementById('kpiActive24').textContent = String(active24);
+    document.getElementById('kpiActive7').textContent = `7-day active: ${active7}`;
+    document.getElementById('kpiLatestVer').textContent = latest === '—' ? '—' : `v${String(latest).replace(/^v/, '')}`;
+    document.getElementById('kpiAdoption').textContent = `${adoptPct}% on latest (${latestCount})`;
+    document.getElementById('kpiSyncHealth').textContent = syncReported ? `${Math.round((syncOk / syncReported) * 100)}%` : '—';
+    document.getElementById('kpiSyncSub').textContent = syncReported ? `${syncOk}/${syncReported} synced cleanly` : 'Awaiting v2.0 signals';
+    document.getElementById('kpiRestricted').textContent = String(restricted);
+    document.getElementById('kpiRestrictedSub').textContent = `${(this.config.banned_devices || []).length} devices · ${(this.config.banned_students || []).length} accounts`;
+    document.getElementById('kpiFeedbackNew').textContent = String(fbNew);
+    document.getElementById('kpiFeedbackTotal').textContent = `Total: ${this.feedback.length}`;
+    document.getElementById('modernOsShare').textContent = prod.length ? `${Math.round((modernOs / prod.length) * 100)}% API 34+` : 'API 34+';
+    document.getElementById('activitySummary').textContent = `${active7} active in 7d`;
+    document.getElementById('avgGoalPill').textContent = goalCount ? `Avg ${Math.round(goalSum / goalCount)}%` : 'Avg —';
+
+    this._renderSparkBars('activityChart', dayBuckets, Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(now - (6 - i) * day);
+      return d.toLocaleDateString([], { weekday: 'short' });
+    }));
+    this._renderBarList('versionBars', verKeys.slice(0, 6).map(k => [k, versionCounts[k]]), prod.length, 'No version telemetry yet.');
+    this._renderBarList('osBars', Object.entries(osCounts).sort((a, b) => b[1] - a[1]).slice(0, 6), prod.length, 'No OS telemetry yet.');
+    this._renderBarList('layoutBars', Object.entries(layoutCounts).sort((a, b) => b[1] - a[1]), v2Count || prod.length, 'Populates once v2.0 devices check in.');
+    this._renderBarList('sectionBars', Object.entries(sectionCounts).sort((a, b) => b[1] - a[1]).slice(0, 6), prod.length, 'No section telemetry yet.');
+    this._renderSparkBars('goalChart', goalBuckets, ['<50%', '50-69', '70-79', '80-89', '90+']);
+
+    const prefRows = [];
+    if (v2Count > 0 || prod.some(r => typeof r.app_lock_enabled === 'boolean' || typeof r.notifications_enabled === 'boolean')) {
+      const denom = prod.length || 1;
+      prefRows.push(['Biometric app lock', lockOn]);
+      prefRows.push(['Notifications on', notifOn]);
+      prefRows.push(['Home widget active', widgetOn]);
+      Object.entries(themeCounts).forEach(([t, c]) => prefRows.push([`Theme: ${t}`, c]));
+      this._renderBarList('prefsBreakdown', prefRows, denom, 'No preference signals yet.', true);
+    } else {
+      this._renderBarList('prefsBreakdown', [], 0, 'Populates once v2.0 devices check in.');
+    }
+  }
+
+  _renderBarList(elId, entries, total, emptyMsg, honey = false) {
+    const el = document.getElementById(elId);
+    if (!entries.length) {
+      el.innerHTML = `<div class="chart-empty">${escapeHtml(emptyMsg)}</div>`;
+      return;
+    }
+    el.innerHTML = entries.map(([label, count]) => {
+      const pct = total > 0 ? Math.round((count / total) * 100) : 0;
+      return `
+        <div class="bar-row">
+          <div class="bar-meta">
+            <strong>${escapeHtml(label)}</strong>
+            <span>${count} (${pct}%)</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill ${honey ? 'bar-fill-honey' : ''}" style="width:${pct}%"></div></div>
+        </div>`;
+    }).join('');
+  }
+
+  _renderSparkBars(elId, values, labels) {
+    const el = document.getElementById(elId);
+    const max = Math.max(...values, 0);
+    if (max === 0) {
+      el.innerHTML = '<div class="chart-empty">No data recorded yet.</div>';
+      return;
+    }
+    const w = 420, h = 132, padB = 22, barAreaH = h - padB - 18;
+    const slot = w / values.length;
+    const bw = Math.min(38, slot * 0.58);
+    const rects = values.map((v, i) => {
+      const bh = Math.max(4, Math.round((v / max) * barAreaH));
+      const x = i * slot + (slot - bw) / 2;
+      const y = h - padB - bh;
+      return `
+        <rect x="${x}" y="${y}" width="${bw}" height="${bh}" rx="6" fill="var(--accent)" opacity="${v ? 0.92 : 0.16}" />
+        <text x="${x + bw / 2}" y="${y - 5}" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--ink-muted)">${v || ''}</text>
+        <text x="${x + bw / 2}" y="${h - 6}" text-anchor="middle" font-size="10.5" fill="var(--ink-subtle)">${escapeHtml(labels[i])}</text>`;
+    }).join('');
+    el.innerHTML = `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="Distribution chart">${rects}</svg>`;
+  }
+
+  _populateVersionFilter() {
+    const sel = document.getElementById('versionFilter');
+    const cur = sel.value;
+    const versions = Array.from(new Set(this.records.map(r => r.app_version).filter(Boolean))).sort(compareSemverDesc);
+    sel.innerHTML = '<option value="ALL">All versions</option>' +
+      versions.map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('');
+    if (versions.includes(cur)) sel.value = cur;
+  }
+
+  _setFleetMode(mode) {
+    this.fleetMode = mode;
+    document.getElementById('tableViewBtn').classList.toggle('active', mode === 'table');
+    document.getElementById('cardViewBtn').classList.toggle('active', mode === 'cards');
+    document.getElementById('tableContainer').hidden = mode !== 'table';
+    document.getElementById('studentCardGrid').hidden = mode !== 'cards';
+    this._renderFleet();
+  }
+
+  _applyFilters() {
+    const q = (document.getElementById('fleetSearch').value || '').trim().toLowerCase();
+    const st = document.getElementById('statusFilter').value;
+    const ver = document.getElementById('versionFilter').value;
+    const lay = document.getElementById('layoutFilter').value;
+    const dayAgo = Date.now() - 86_400_000;
+    const devBans = new Set((this.config.banned_devices || []).map(d => String(d).trim().toLowerCase()));
+    const stuBans = new Set((this.config.banned_students || []).map(s => String(s).trim()));
+    const minVc = Number(this.config.min_version_code) || 1;
+
+    this.filtered = this.records.filter(r => {
+      if (ver !== 'ALL' && r.app_version !== ver) return false;
+      if (lay !== 'ALL' && r.home_layout !== lay) return false;
+      if (q) {
+        const hay = `${r.student_name || ''} ${r.student_id || ''} ${r.device_id || ''} ${r.device_model || ''} ${r.section || ''} ${r.os_version || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      const ts = new Date(r.timestamp || r.server_received_at || 0).getTime();
+      const devBan = r.device_id && devBans.has(String(r.device_id).trim().toLowerCase());
+      const stuBan = r.student_id && stuBans.has(String(r.student_id).trim());
+      if (st === 'ACTIVE' && ts < dayAgo) return false;
+      if (st === 'IDLE' && ts >= dayAgo) return false;
+      if (st === 'REVOKED_DEVICE' && !devBan) return false;
+      if (st === 'BANNED_STUDENT' && !stuBan) return false;
+      if (st === 'OUTDATED' && !(Number(r.version_code) > 0 && Number(r.version_code) < minVc)) return false;
+      if (st === 'SYNC_ERROR' && r.last_sync_ok !== false) return false;
+      return true;
+    });
+
+    const dir = this.sortDir === 'asc' ? 1 : -1;
+    this.filtered.sort((a, b) => {
+      if (this.sortCol === 'timestamp') {
+        return (new Date(a.timestamp || a.server_received_at || 0) - new Date(b.timestamp || b.server_received_at || 0)) * dir;
+      }
+      if (this.sortCol === 'app_version') return compareSemverDesc(a.app_version, b.app_version) * (dir * -1);
+      if (this.sortCol === 'student_id') return ((Number(a.student_id) || 0) - (Number(b.student_id) || 0)) * dir;
+      return String(a[this.sortCol] || '').localeCompare(String(b[this.sortCol] || '')) * dir;
+    });
+    this._renderFleet();
+  }
+
+  _renderFleet() {
+    const total = this.filtered.length;
+    const maxPage = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    if (this.page > maxPage) this.page = maxPage;
+    const slice = this.filtered.slice((this.page - 1) * PAGE_SIZE, this.page * PAGE_SIZE);
+
+    document.getElementById('tableCount').textContent = `${total} device${total === 1 ? '' : 's'}`;
+    document.getElementById('pageIndicator').textContent = `Page ${this.page} of ${maxPage}`;
+    document.getElementById('prevPageBtn').disabled = this.page <= 1;
+    document.getElementById('nextPageBtn').disabled = this.page >= maxPage;
+
+    const devBans = new Set((this.config.banned_devices || []).map(d => String(d).trim().toLowerCase()));
+    const stuBans = new Set((this.config.banned_students || []).map(s => String(s).trim()));
+    const dayAgo = Date.now() - 86_400_000;
+    const minVc = Number(this.config.min_version_code) || 1;
+
+    if (this.fleetMode === 'table') {
+      const tbody = document.getElementById('tableBody');
+      if (!slice.length) {
+        tbody.innerHTML = '<tr><td colspan="10" class="empty-row">No devices match these filters.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = slice.map(r => {
+        const name = String(r.student_name || 'Student').trim();
+        const initials = name.split(/\s+/).map(p => p[0] || '').join('').slice(0, 2).toUpperCase() || 'ST';
+        const did = String(r.device_id || '').trim();
+        const sid = r.student_id ? parseInt(r.student_id, 10) : null;
+        const devBan = did && devBans.has(did.toLowerCase());
+        const stuBan = sid && stuBans.has(String(sid));
+        const ts = new Date(r.timestamp || r.server_received_at || 0).getTime();
+        const online = ts >= dayAgo;
+        const outdated = Number(r.version_code) > 0 && Number(r.version_code) < minVc;
+        const prefs = r.home_layout || r.theme_mode ? `${r.home_layout || '--'} / ${r.theme_mode || '--'}` : '--';
         return `
-<div class="fb-card" style="padding:16px 20px;border-bottom:1px solid rgba(255,255,255,.06);cursor:pointer;"
-     onclick="window.feedbackPanel.openModal('${escapeHtml(f.id)}')">
-    <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
-        ${this._statusBadge(f.status)}
-        ${this._catBadge(f.category)}
-        ${sid}${ver}
-        <span style="margin-left:auto;font-size:11px;color:var(--text-muted)">${date}</span>
-    </div>
-    <div style="font-size:14px;line-height:1.5;color:var(--text)">${msg}</div>
-    ${f.admin_notes ? `<div style="margin-top:6px;font-size:12px;color:var(--text-muted);font-style:italic">Note: ${escapeHtml(f.admin_notes)}</div>` : ''}
-</div>`;
+          <tr data-inspect-id="${escapeHtml(did)}">
+            <td><div class="user-cell"><span class="avatar">${escapeHtml(initials)}</span><div><strong>${escapeHtml(name)}</strong><small>${escapeHtml(did.slice(0, 14))}${did.length > 14 ? '…' : ''}</small></div></div></td>
+            <td class="mono">${sid || '--'}</td>
+            <td><span class="badge badge-plain">${escapeHtml(r.app_version || '--')}</span>${outdated ? ' <span class="badge badge-warn">Old</span>' : ''}</td>
+            <td>${escapeHtml(r.device_model || 'Unknown')}</td>
+            <td>${escapeHtml(r.os_version || '--')}</td>
+            <td class="muted">${escapeHtml(prefs)}</td>
+            <td class="mono">${typeof r.attendance_goal === 'number' ? `${r.attendance_goal}%` : '--'}</td>
+            <td class="muted">${ts > 0 ? escapeHtml(this._timeAgo(ts)) : 'Never'}</td>
+            <td>
+              ${devBan ? '<span class="badge badge-danger">Revoked</span>' : `<span class="badge ${online ? 'badge-online' : ''}">${online ? 'Active' : 'Idle'}</span>`}
+              ${stuBan ? ' <span class="badge badge-danger">Acct banned</span>' : ''}
+            </td>
+            <td class="align-right">
+              ${did ? `<button type="button" class="btn btn-sm ${devBan ? 'btn-success' : 'btn-danger'}" data-action="device-ban" data-device-id="${escapeHtml(did)}" data-ban-op="${devBan ? 'unban' : 'ban'}">${devBan ? 'Restore' : 'Revoke'}</button>` : ''}
+            </td>
+          </tr>`;
+      }).join('');
+    } else {
+      const grid = document.getElementById('studentCardGrid');
+      if (!slice.length) {
+        grid.innerHTML = '<div class="empty-state">No devices match these filters.</div>';
+        return;
+      }
+      grid.innerHTML = slice.map(r => {
+        const name = String(r.student_name || 'Student').trim();
+        const did = String(r.device_id || '').trim();
+        const devBan = did && devBans.has(did.toLowerCase());
+        const ts = new Date(r.timestamp || r.server_received_at || 0).getTime();
+        const online = ts >= dayAgo;
+        return `
+          <article class="device-card" data-inspect-id="${escapeHtml(did)}">
+            <div class="panel-head" style="margin-bottom:0;">
+              <div><strong>${escapeHtml(name)}</strong><div class="mono muted">#${r.student_id || '--'}</div></div>
+              ${devBan ? '<span class="badge badge-danger">Revoked</span>' : `<span class="badge ${online ? 'badge-online' : ''}">${online ? 'Active' : 'Idle'}</span>`}
+            </div>
+            <dl class="device-card-meta">
+              <div><dt>Version</dt><dd>${escapeHtml(r.app_version || '--')}</dd></div>
+              <div><dt>Last seen</dt><dd>${ts > 0 ? escapeHtml(this._timeAgo(ts)) : 'Never'}</dd></div>
+              <div><dt>Device</dt><dd>${escapeHtml(r.device_model || 'Unknown')}</dd></div>
+              <div><dt>Layout / Goal</dt><dd>${escapeHtml(r.home_layout || '--')} · ${typeof r.attendance_goal === 'number' ? `${r.attendance_goal}%` : '--'}</dd></div>
+            </dl>
+          </article>`;
+      }).join('');
     }
+  }
 
-    openModal(id) {
-        this.currentItem = this.items.find(f => f.id === id);
-        if (!this.currentItem || !this.modalEl || !this.modalBody) return;
-        this._renderModal();
-        this.modalEl.style.display = 'flex';
-        document.body.style.overflow = 'hidden';
+  _openInspector(deviceId) {
+    const r = this.records.find(x => String(x.device_id || '') === deviceId);
+    if (!r) return;
+    this.inspectedId = deviceId;
+    const devBans = new Set((this.config.banned_devices || []).map(d => String(d).trim().toLowerCase()));
+    const stuBans = new Set((this.config.banned_students || []).map(s => String(s).trim()));
+    const did = String(r.device_id || '').trim();
+    const sid = r.student_id ? parseInt(r.student_id, 10) : null;
+    const devBan = did && devBans.has(did.toLowerCase());
+    const stuBan = sid && stuBans.has(String(sid));
+    const fields = [
+      ['Student ID', sid || '--'],
+      ['Section / Semester', [r.section, r.semester].filter(Boolean).join(' · ') || '--'],
+      ['App version', `${r.app_version || '--'} (code ${r.version_code || r.app_version_code || '--'})`],
+      ['Device model', r.device_model || '--'],
+      ['OS / SDK / ABI', [r.os_version, r.sdk_int ? `API ${r.sdk_int}` : '', r.abi].filter(Boolean).join(' · ') || '--'],
+      ['Home layout', r.home_layout || '--'],
+      ['Theme / Palette', [r.theme_mode, r.palette_id].filter(Boolean).join(' · ') || '--'],
+      ['Attendance goal', typeof r.attendance_goal === 'number' ? `${r.attendance_goal}%` : '--'],
+      ['Biometric app lock', typeof r.app_lock_enabled === 'boolean' ? (r.app_lock_enabled ? 'Enabled' : 'Off') : '--'],
+      ['Notifications', typeof r.notifications_enabled === 'boolean' ? (r.notifications_enabled ? 'Enabled' : 'Off') : '--'],
+      ['Install source', r.install_source || '--'],
+      ['Last sync health', typeof r.last_sync_ok === 'boolean' ? (r.last_sync_ok ? 'Healthy' : 'Errors') : '--'],
+      ['Last heartbeat', r.timestamp ? new Date(r.timestamp).toLocaleString() : '--'],
+      ['Test ping', r.is_test ? 'Yes' : 'No'],
+    ];
+
+    document.getElementById('inspTitle').textContent = r.student_name || 'Student device';
+    document.getElementById('inspSub').textContent = did;
+    document.getElementById('inspectorBody').innerHTML = `
+      <div class="btn-row">
+        <button type="button" class="btn btn-sm ${devBan ? 'btn-success' : 'btn-danger'}" data-action="device-ban" data-device-id="${escapeHtml(did)}" data-ban-op="${devBan ? 'unban' : 'ban'}">${devBan ? 'Restore device' : 'Revoke device'}</button>
+        ${sid ? `<button type="button" class="btn btn-sm ${stuBan ? 'btn-success' : 'btn-danger'}" data-action="student-ban" data-student-id="${sid}" data-ban-op="${stuBan ? 'unban' : 'ban'}">${stuBan ? 'Unban account' : 'Ban account'}</button>` : ''}
+        <button type="button" class="btn btn-sm btn-quiet" data-action="copy" data-copy-val="${escapeHtml(did)}" data-copy-label="Device UUID">Copy UUID</button>
+        <button type="button" class="btn btn-sm btn-danger" data-action="delete-tel" data-device-id="${escapeHtml(did)}">Delete</button>
+      </div>
+      <dl class="spec-list">${fields.map(([k, v]) => `<div><dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd></div>`).join('')}</dl>`;
+
+    document.getElementById('deviceInspector').classList.add('open');
+    document.getElementById('deviceInspector').setAttribute('aria-hidden', 'false');
+    document.getElementById('inspectorBackdrop').classList.add('open');
+  }
+
+  _closeDrawers() {
+    ['deviceInspector', 'fbModal'].forEach(id => {
+      const el = document.getElementById(id);
+      el.classList.remove('open');
+      el.setAttribute('aria-hidden', 'true');
+    });
+    document.getElementById('inspectorBackdrop').classList.remove('open');
+    document.getElementById('fbBackdrop').classList.remove('open');
+  }
+
+  _populateControls() {
+    const c = this.config;
+    document.getElementById('cfgMinVersion').value = c.min_version_code ?? 1;
+    document.getElementById('cfgRecVersion').value = c.min_recommended_version_code ?? 0;
+    document.getElementById('cfgLatestVersion').value = c.latest_version_name || '';
+    document.getElementById('cfgOtaChannel').value = c.ota_channel || 'stable';
+    document.getElementById('cfgDownloadUrl').value = c.download_url || '';
+    document.getElementById('cfgSha256').value = c.sha256 || '';
+    document.getElementById('cfgPauseUpdates').checked = Boolean(c.pause_updates);
+    document.getElementById('cfgBroadcastNotice').value = c.broadcast_notice || '';
+    document.getElementById('cfgBroadcastSeverity').value = c.broadcast_severity || 'info';
+    document.getElementById('cfgBroadcastExpires').value = this._toLocalDatetimeValue(c.broadcast_expires_at);
+    document.getElementById('cfgNotificationsEnabled').checked = c.notifications_enabled !== false;
+    document.getElementById('cfgTelemetryEnabled').checked = c.telemetry_enabled !== false;
+    document.getElementById('cfgFeedbackEnabled').checked = c.feedback_enabled !== false;
+    document.getElementById('cfgMaintenanceMode').checked = Boolean(c.maintenance_mode);
+    document.getElementById('cfgSyncInterval').value = c.force_refresh_interval_min ?? 60;
+    document.getElementById('cfgDefaultGoal').value = c.default_goal ?? 75;
+    document.getElementById('cfgSupportUrl').value = c.support_url || '';
+    document.getElementById('cfgMaintenanceMessage').value = c.maintenance_message || '';
+    const flags = { ...DEFAULT_FLAGS, ...(c.feature_flags || {}) };
+    Object.keys(DEFAULT_FLAGS).forEach(k => {
+      document.getElementById(`flag_${k}`).checked = Boolean(flags[k]);
+    });
+    this.savedConfigJson = JSON.stringify(this._readControlsPayload());
+    document.getElementById('jsonPreview').textContent = JSON.stringify(this.config, null, 2);
+  }
+
+  _toLocalDatetimeValue(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (!Number.isFinite(d.getTime())) return '';
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  _readIntOr(raw, fallback) {
+    const trimmed = String(raw ?? '').trim();
+    if (!trimmed) return fallback;
+    const n = parseInt(trimmed, 10);
+    return Number.isNaN(n) ? fallback : n;
+  }
+
+  _readControlsPayload() {
+    const expRaw = document.getElementById('cfgBroadcastExpires').value;
+    const flags = {};
+    Object.keys(DEFAULT_FLAGS).forEach(k => { flags[k] = document.getElementById(`flag_${k}`).checked; });
+    return {
+      min_version_code: Math.max(0, this._readIntOr(document.getElementById('cfgMinVersion').value, 1)),
+      min_recommended_version_code: Math.max(0, this._readIntOr(document.getElementById('cfgRecVersion').value, 0)),
+      latest_version_name: document.getElementById('cfgLatestVersion').value.trim() || null,
+      ota_channel: document.getElementById('cfgOtaChannel').value,
+      download_url: document.getElementById('cfgDownloadUrl').value.trim() || null,
+      sha256: document.getElementById('cfgSha256').value.trim() || null,
+      pause_updates: document.getElementById('cfgPauseUpdates').checked,
+      broadcast_notice: document.getElementById('cfgBroadcastNotice').value.trim() || null,
+      broadcast_severity: document.getElementById('cfgBroadcastSeverity').value,
+      broadcast_expires_at: expRaw ? new Date(expRaw).toISOString() : null,
+      notifications_enabled: document.getElementById('cfgNotificationsEnabled').checked,
+      telemetry_enabled: document.getElementById('cfgTelemetryEnabled').checked,
+      feedback_enabled: document.getElementById('cfgFeedbackEnabled').checked,
+      maintenance_mode: document.getElementById('cfgMaintenanceMode').checked,
+      force_refresh_interval_min: Math.min(1440, Math.max(15, this._readIntOr(document.getElementById('cfgSyncInterval').value, 60))),
+      default_goal: Math.min(100, Math.max(0, this._readIntOr(document.getElementById('cfgDefaultGoal').value, 75))),
+      support_url: document.getElementById('cfgSupportUrl').value.trim() || null,
+      maintenance_message: document.getElementById('cfgMaintenanceMessage').value.trim() || 'Lloyd ERP service is currently undergoing routine maintenance.',
+      feature_flags: flags,
+    };
+  }
+
+  _isDirty() {
+    if (!this.savedConfigJson) return false;
+    return JSON.stringify(this._readControlsPayload()) !== this.savedConfigJson;
+  }
+
+  _updateDirtyState() {
+    const dirty = this._isDirty();
+    const bar = document.getElementById('saveBar');
+    bar.classList.toggle('is-dirty', dirty);
+    document.getElementById('saveBarText').textContent = dirty ? 'Unsaved changes ready to deploy' : 'All settings synced';
+    document.getElementById('revertConfigBtn').disabled = !dirty;
+  }
+
+  async _saveControls() {
+    const payload = this._readControlsPayload();
+    const btn = document.getElementById('saveConfigBtn');
+    btn.disabled = true;
+    btn.textContent = 'Deploying…';
+    try {
+      const res = await fetch(this._api('/config'), {
+        method: 'POST',
+        headers: this._headers(true),
+        body: JSON.stringify(payload),
+      });
+      if (res.status === 401) { this.lockPortal(); return; }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { this._toast(data.error || `Save failed (HTTP ${res.status})`, 'error'); return; }
+      this.config = { ...this.config, ...(data.config || payload) };
+      this._persistConfig();
+      this._populateControls();
+      this._renderBanners();
+      this._updateDirtyState();
+      this._toast('App controls deployed', 'success');
+    } catch (_) {
+      this._toast('Network error saving config', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Save & deploy';
     }
+  }
 
-    closeModal() {
-        if (this.modalEl) this.modalEl.style.display = 'none';
-        document.body.style.overflow = '';
-        this.currentItem = null;
+  async _quickPatchConfig(patch, okMsg) {
+    try {
+      const res = await fetch(this._api('/config'), {
+        method: 'POST',
+        headers: this._headers(true),
+        body: JSON.stringify(patch),
+      });
+      if (res.status === 401) { this.lockPortal(); return; }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { this._toast(data.error || 'Update failed', 'error'); return; }
+      this.config = { ...this.config, ...(data.config || patch) };
+      this._persistConfig();
+      this._populateControls();
+      this._renderBanners();
+      this._updateDirtyState();
+      this._toast(okMsg, 'success');
+    } catch (_) {
+      this._toast('Network error updating setting', 'error');
     }
+  }
 
-    _renderModal() {
-        const f = this.currentItem;
-        const date = f.submitted_at ? new Date(f.submitted_at).toLocaleString() : '—';
-        const resolvedAt = f.resolved_at ? new Date(f.resolved_at).toLocaleString() : null;
-        this.modalBody.innerHTML = `
-<h3 style="margin:0 0 14px;font-size:17px;">Feedback Detail</h3>
-<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
-    ${this._statusBadge(f.status)} ${this._catBadge(f.category)}
-</div>
-<div style="margin-bottom:12px;">
-    <div style="font-size:12px;color:var(--text-muted);margin-bottom:4px;">Submitted: ${date}</div>
-    ${f.student_id ? `<div style="font-size:12px;color:var(--text-muted)">Student ID: ${escapeHtml(f.student_id)}</div>` : ''}
-    ${f.app_version ? `<div style="font-size:12px;color:var(--text-muted)">Version: ${escapeHtml(f.app_version)}</div>` : ''}
-    ${f.device_model ? `<div style="font-size:12px;color:var(--text-muted)">Device: ${escapeHtml(f.device_model)}</div>` : ''}
-    ${resolvedAt ? `<div style="font-size:12px;color:var(--text-muted)">Resolved: ${resolvedAt}</div>` : ''}
-</div>
-<div style="background:rgba(255,255,255,.04);border-radius:8px;padding:14px;margin-bottom:16px;font-size:14px;line-height:1.6;white-space:pre-wrap;">
-${escapeHtml(f.message)}
-</div>
-
-<label style="display:block;font-size:12px;color:var(--text-muted);margin-bottom:6px;">Update Status</label>
-<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;">
-    ${['new', 'read', 'actioned', 'closed'].map(s =>
-            `<button class="btn btn-secondary" style="font-size:12px;padding:4px 12px;${f.status === s ? 'outline:2px solid var(--accent);' : ''}"
-            onclick="window.feedbackPanel.updateStatus('${f.id}','${s}')">${s}</button>`
-        ).join('')}
-</div>
-
-<label style="display:block;font-size:12px;color:var(--text-muted);margin-bottom:6px;">Admin Notes</label>
-<textarea id="fbModalNotes" rows="3" style="width:100%;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);border-radius:8px;padding:10px;color:var(--text);font-size:13px;resize:vertical;box-sizing:border-box;"
->${escapeHtml(f.admin_notes || '')}</textarea>
-
-<div style="display:flex;gap:8px;margin-top:14px;">
-    <button class="btn btn-primary" style="flex:1" onclick="window.feedbackPanel.saveNotes('${f.id}')">Save Notes</button>
-    <button class="btn btn-secondary" style="color:#e74c3c;border-color:#e74c3c" onclick="window.feedbackPanel.deleteFeedback('${f.id}')">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-        Delete
-    </button>
-</div>`;
+  async _syncGitHub() {
+    try {
+      const res = await fetch(this._api('/ota?current_version=0.0.0'), { headers: { Accept: 'application/json' } });
+      if (!res.ok) throw new Error();
+      const data = await res.json();
+      if (data.latest_version) document.getElementById('cfgLatestVersion').value = data.latest_version;
+      if (data.download_url) document.getElementById('cfgDownloadUrl').value = data.download_url;
+      if (data.sha256) document.getElementById('cfgSha256').value = data.sha256;
+      this._updateDirtyState();
+      this._toast(`Synced GitHub release v${data.latest_version || '?'}`, 'success');
+    } catch (_) {
+      this._toast('Could not fetch live GitHub release', 'error');
     }
+  }
 
-    async updateStatus(id, status) {
-        await this._patch(id, { status });
+  _quickManualBan(action) {
+    const type = document.getElementById('quickBanType').value;
+    const raw = (document.getElementById('quickBanInput').value || '').trim();
+    if (!raw) { this._toast('Enter a Device UUID or Student ID', 'error'); return; }
+    if (type === 'STUDENT') {
+      if (!/^\d+$/.test(raw) || Number(raw) <= 0) { this._toast('Student ID must be a positive integer', 'error'); return; }
+      this._mutateBan({ studentId: Number(raw), action });
+    } else {
+      this._mutateBan({ deviceId: raw, action });
     }
+  }
 
-    async saveNotes(id) {
-        const textarea = document.getElementById('fbModalNotes');
-        if (!textarea) return;
-        await this._patch(id, { admin_notes: textarea.value });
+  async _mutateBan({ deviceId = null, studentId = null, action }) {
+    try {
+      const body = { action };
+      if (deviceId) body.device_id = deviceId;
+      if (studentId) body.student_id = studentId;
+      const res = await fetch(this._api('/ban'), {
+        method: 'POST',
+        headers: this._headers(true),
+        body: JSON.stringify(body),
+      });
+      if (res.status === 401) { this.lockPortal(); return; }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { this._toast(data.error || 'Ban update failed', 'error'); return; }
+      this.config.banned_devices = data.banned_devices || [];
+      this.config.banned_students = data.banned_students || [];
+      this._persistConfig();
+      this._renderBans();
+      this._renderOverview();
+      this._applyFilters();
+      this._updateNavBadges();
+      if (this.inspectedId && document.getElementById('deviceInspector').classList.contains('open')) {
+        this._openInspector(this.inspectedId);
+      }
+      this._toast(action === 'ban' ? 'Restriction applied' : 'Access restored', action === 'ban' ? 'error' : 'success');
+    } catch (_) {
+      this._toast('Network error updating restriction', 'error');
     }
+  }
 
-    async _patch(id, body) {
-        const url = this.dashboard.getApiUrl(`/feedback?id=${encodeURIComponent(id)}`);
-        try {
-            const res = await fetch(url, {
-                method: 'PATCH',
-                headers: this.dashboard.getAuthHeaders(),
-                body: JSON.stringify(body)
-            });
-            if (res.status === 401) { this.dashboard.lockPortal(); return; }
-            if (!res.ok) {
-                const errText = await this.dashboard._extractErrorText(res);
-                this.dashboard.showToast(`Update failed: ${errText}`, 'error');
-                return;
-            }
-            const data = await res.json();
-            if (data && data.success) {
-                const idx = this.items.findIndex(f => f.id === id);
-                if (idx !== -1) this.items[idx] = data.feedback;
-                this.currentItem = data.feedback;
-                this._renderModal();
-                this.render();
-                this.dashboard.showToast('Feedback updated', 'success');
-            } else {
-                this.dashboard.showToast(data?.error || 'Update failed', 'error');
-            }
-        } catch (err) {
-            this.dashboard.showToast('Update failed', 'error');
-        }
-    }
+  _renderBans() {
+    const devs = this.config.banned_devices || [];
+    const stus = this.config.banned_students || [];
+    document.getElementById('bannedDevCount').textContent = String(devs.length);
+    document.getElementById('bannedStudentCount').textContent = String(stus.length);
+    document.getElementById('bannedDevChips').innerHTML = devs.length
+      ? devs.map(d => `<span class="ban-chip">${escapeHtml(String(d))}<button type="button" data-action="device-ban" data-device-id="${escapeHtml(String(d))}" aria-label="Restore device">×</button></span>`).join('')
+      : '<span class="muted">No devices currently revoked.</span>';
+    document.getElementById('bannedStudentChips').innerHTML = stus.length
+      ? stus.map(s => `<span class="ban-chip">#${parseInt(s, 10)}<button type="button" data-action="student-ban" data-student-id="${parseInt(s, 10)}" aria-label="Unban student">×</button></span>`).join('')
+      : '<span class="muted">No student accounts currently banned.</span>';
+  }
 
-    async deleteFeedback(id) {
-        if (!confirm('Delete this feedback entry? This cannot be undone.')) return;
-        const url = this.dashboard.getApiUrl(`/feedback?id=${encodeURIComponent(id)}`);
-        try {
-            const res = await fetch(url, { method: 'DELETE', headers: this.dashboard.getAuthHeaders() });
-            if (res.status === 401) { this.dashboard.lockPortal(); return; }
-            if (!res.ok) {
-                const errText = await this.dashboard._extractErrorText(res);
-                this.dashboard.showToast(`Delete failed: ${errText}`, 'error');
-                return;
-            }
-            const data = await res.json();
-            if (data && data.success) {
-                this.items = this.items.filter(f => f.id !== id);
-                this.closeModal();
-                this.render();
-                this.dashboard.showToast('Feedback deleted', 'success');
-            } else {
-                this.dashboard.showToast(data?.error || 'Delete failed', 'error');
-            }
-        } catch (err) {
-            this.dashboard.showToast('Delete failed', 'error');
-        }
+  async _deleteTelemetry(deviceId) {
+    if (!deviceId || !confirm(`Delete telemetry record for ${deviceId}?`)) return;
+    try {
+      const res = await fetch(this._api(`/telemetry?device_id=${encodeURIComponent(deviceId)}`), {
+        method: 'DELETE',
+        headers: this._headers(false),
+      });
+      if (res.status === 401) { this.lockPortal(); return; }
+      if (!res.ok) { this._toast('Delete failed', 'error'); return; }
+      this.records = this.records.filter(r => String(r.device_id) !== deviceId);
+      this._closeDrawers();
+      this._renderOverview();
+      this._applyFilters();
+      this._updateNavBadges();
+      this._toast('Record deleted', 'success');
+    } catch (_) {
+      this._toast('Network error deleting record', 'error');
     }
+  }
+
+  async _purgeTests() {
+    if (!confirm('Purge all simulated test telemetry pings?')) return;
+    try {
+      const res = await fetch(this._api('/telemetry?purge=test'), {
+        method: 'DELETE',
+        headers: this._headers(false),
+      });
+      if (res.status === 401) { this.lockPortal(); return; }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { this._toast(data.error || 'Purge failed', 'error'); return; }
+      this._toast(`Purged ${data.purged_count || 0} test ping(s)`, 'success');
+      this.refreshAll();
+    } catch (_) {
+      this._toast('Network error purging tests', 'error');
+    }
+  }
+
+  async _loadFeedback() {
+    try {
+      const res = await fetch(this._api('/feedback?limit=200'), { headers: this._headers(false) });
+      if (res.status === 401) { this.lockPortal(); return; }
+      if (res.ok) {
+        const data = await res.json();
+        this.feedback = Array.isArray(data.feedback) ? data.feedback : [];
+        this._renderFeedback();
+        this._updateNavBadges();
+      }
+    } catch (_) {
+      this._toast('Failed to load feedback', 'error');
+    }
+  }
+
+  _renderFeedback() {
+    const q = (document.getElementById('fbSearch').value || '').trim().toLowerCase();
+    const st = document.getElementById('fbStatusFilter').value;
+    const cat = document.getElementById('fbCategoryFilter').value;
+    document.getElementById('fbTotal').textContent = String(this.feedback.length);
+    document.getElementById('fbNewCount').textContent = String(this.feedback.filter(f => f.status === 'new').length);
+    document.getElementById('fbActionedCount').textContent = String(this.feedback.filter(f => f.status === 'actioned').length);
+    document.getElementById('fbClosedCount').textContent = String(this.feedback.filter(f => f.status === 'closed').length);
+
+    const rows = this.feedback.filter(f => {
+      if (st && f.status !== st) return false;
+      if (cat && f.category !== cat) return false;
+      if (q && !`${f.message || ''} ${f.student_id || ''} ${f.admin_notes || ''}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    const container = document.getElementById('fbCards');
+    const empty = document.getElementById('fbEmpty');
+    if (!rows.length) { container.innerHTML = ''; empty.hidden = false; return; }
+    empty.hidden = true;
+    container.innerHTML = rows.map(f => `
+      <div class="fb-row" data-fb-id="${escapeHtml(String(f.id))}">
+        <div class="fb-row-head">
+          <span class="badge ${f.status === 'new' ? 'badge-warn' : f.status === 'closed' ? 'badge-online' : ''}">${escapeHtml(f.status || 'new')}</span>
+          <span class="badge badge-plain">${escapeHtml(f.category || 'general')}</span>
+          ${f.student_id ? `<span class="mono">#${escapeHtml(f.student_id)}</span>` : ''}
+          ${f.app_version ? `<span>v${escapeHtml(f.app_version)}</span>` : ''}
+          <span class="push-right">${f.submitted_at ? escapeHtml(new Date(f.submitted_at).toLocaleString()) : ''}</span>
+        </div>
+        <div class="fb-msg">${escapeHtml(String(f.message || '').slice(0, 220))}${String(f.message || '').length > 220 ? '…' : ''}</div>
+      </div>`).join('');
+  }
+
+  _openFeedbackDrawer(id) {
+    const f = this.feedback.find(x => String(x.id) === String(id));
+    if (!f) return;
+    this.activeFbId = f.id;
+    const safeId = escapeHtml(String(f.id));
+    document.getElementById('fbModalContent').innerHTML = `
+      <div class="btn-row">
+        <span class="badge ${f.status === 'new' ? 'badge-warn' : f.status === 'closed' ? 'badge-online' : ''}">${escapeHtml(f.status)}</span>
+        <span class="badge badge-plain">${escapeHtml(f.category)}</span>
+      </div>
+      <dl class="spec-list">
+        <div><dt>Submitted</dt><dd>${f.submitted_at ? escapeHtml(new Date(f.submitted_at).toLocaleString()) : '--'}</dd></div>
+        <div><dt>Student ID</dt><dd class="mono">${escapeHtml(f.student_id || '--')}</dd></div>
+        <div><dt>App version</dt><dd>${escapeHtml(f.app_version || '--')}</dd></div>
+        <div><dt>Device</dt><dd>${escapeHtml(f.device_model || '--')}</dd></div>
+      </dl>
+      <div class="panel" style="background:var(--bg);white-space:pre-wrap;">${escapeHtml(f.message || '')}</div>
+      <div>
+        <div class="kpi-label" style="margin-bottom:6px;">Set status</div>
+        <div class="btn-row">
+          ${['new', 'read', 'actioned', 'closed'].map(s => `<button type="button" class="btn btn-sm ${f.status === s ? 'btn-primary' : 'btn-quiet'}" data-fb-owner="${safeId}" data-fb-status="${s}">${s}</button>`).join('')}
+        </div>
+      </div>
+      <label class="field">
+        <span>Admin notes</span>
+        <textarea id="fbNotesInput" rows="3">${escapeHtml(f.admin_notes || '')}</textarea>
+      </label>
+      <div class="btn-row">
+        <button type="button" class="btn btn-primary" data-fb-save="${safeId}">Save notes</button>
+        <button type="button" class="btn btn-danger" data-fb-del="${safeId}">Delete</button>
+      </div>`;
+    document.getElementById('fbModal').classList.add('open');
+    document.getElementById('fbModal').setAttribute('aria-hidden', 'false');
+    document.getElementById('fbBackdrop').classList.add('open');
+  }
+
+  async _patchFeedback(id, patch) {
+    try {
+      const res = await fetch(this._api(`/feedback?id=${encodeURIComponent(id)}`), {
+        method: 'PATCH',
+        headers: this._headers(true),
+        body: JSON.stringify(patch),
+      });
+      if (res.status === 401) { this.lockPortal(); return; }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { this._toast(data.error || 'Update failed', 'error'); return; }
+      const idx = this.feedback.findIndex(x => String(x.id) === String(id));
+      if (idx !== -1 && data.feedback) this.feedback[idx] = data.feedback;
+      this._renderFeedback();
+      this._updateNavBadges();
+      this._openFeedbackDrawer(id);
+      this._toast('Feedback updated', 'success');
+    } catch (_) {
+      this._toast('Network error updating feedback', 'error');
+    }
+  }
+
+  async _deleteFeedback(id) {
+    if (!confirm('Delete this feedback entry permanently?')) return;
+    try {
+      const res = await fetch(this._api(`/feedback?id=${encodeURIComponent(id)}`), {
+        method: 'DELETE',
+        headers: this._headers(false),
+      });
+      if (res.status === 401) { this.lockPortal(); return; }
+      if (!res.ok) { this._toast('Delete failed', 'error'); return; }
+      this.feedback = this.feedback.filter(x => String(x.id) !== String(id));
+      this._closeDrawers();
+      this._renderFeedback();
+      this._updateNavBadges();
+      this._toast('Feedback deleted', 'success');
+    } catch (_) {
+      this._toast('Network error deleting feedback', 'error');
+    }
+  }
+
+  async _loadHealth(notify = false) {
+    try {
+      const res = await fetch(this._api('/health'), { headers: { Accept: 'application/json' } });
+      if (!res.ok) throw new Error();
+      this.health = await res.json();
+      this._renderHealth();
+      if (notify) this._toast('Backend healthy', 'success');
+    } catch (_) {
+      document.getElementById('healthBadge').textContent = 'Offline';
+      if (notify) this._toast('Health probe failed', 'error');
+    }
+  }
+
+  _renderHealth() {
+    const h = this.health;
+    if (!h) return;
+    document.getElementById('healthBadge').textContent = h.status || (h.ok ? 'online' : 'degraded');
+    document.getElementById('hStore').textContent = h.store || (h.upstash_set ? 'upstash' : h.redis_url_set ? 'redis' : 'local');
+    document.getElementById('hAuth').textContent = typeof h.admin_auth === 'boolean' ? (h.admin_auth ? 'Set' : 'Missing') : '--';
+    document.getElementById('hGh').textContent = typeof h.github_token === 'boolean' ? (h.github_token ? 'Configured' : 'Public API') : '--';
+    const up = Math.round(Number(h.uptime || h.uptime_s || 0));
+    document.getElementById('hUptime').textContent = up > 3600 ? `${Math.floor(up / 3600)}h ${Math.floor((up % 3600) / 60)}m` : `${up}s`;
+    document.getElementById('hTime').textContent = h.timestamp ? new Date(h.timestamp).toLocaleTimeString() : '--';
+  }
+
+  async _sendTestPing() {
+    try {
+      const id = `test-admin-${Date.now()}`;
+      const res = await fetch(this._api('/telemetry'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          device_id: id,
+          student_name: 'Test Ping',
+          app_version: '2.0.0',
+          version_code: 1081,
+          os_version: 'Android 16',
+          device_model: 'Admin Console Probe',
+          home_layout: 'editorial',
+          theme_mode: 'light',
+          attendance_goal: 75,
+          last_sync_ok: true,
+          is_test: true,
+        }),
+      });
+      if (!res.ok) { this._toast('Test ping rejected', 'error'); return; }
+      this._toast('Test ping sent (tagged is_test)', 'success');
+      this.refreshAll();
+    } catch (_) {
+      this._toast('Test ping failed', 'error');
+    }
+  }
+
+  _toggleServer() {
+    const isLocal = this.endpointUrl.includes('localhost') || this.endpointUrl.includes('127.0.0.1');
+    const next = isLocal ? 'https://lloyd-erp-sand.vercel.app' : 'http://localhost:8080';
+    if (window.location.protocol === 'https:' && next.startsWith('http://')) {
+      this._toast('HTTPS console cannot connect to HTTP localhost', 'error');
+      return;
+    }
+    this.endpointUrl = next;
+    localStorage.setItem('telemetry_api_url', next);
+    this._updateServerLabel();
+    this._toast(`Switched to ${isLocal ? 'Cloud' : 'Local'}`);
+    this.refreshAll();
+  }
+
+  _promptCustomServer() {
+    const entered = prompt('Enter HTTPS API origin (or http://localhost:8080 for local dev):', this.endpointUrl);
+    if (entered === null) return;
+    const cleaned = entered.trim().replace(/\/+$/, '');
+    if (!cleaned) {
+      localStorage.removeItem('telemetry_api_url');
+      this.endpointUrl = window.location.origin;
+    } else {
+      try {
+        const u = new URL(cleaned);
+        const isLocal = u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
+        if (u.protocol !== 'https:' && !isLocal) { this._toast('Must use HTTPS origin', 'error'); return; }
+        if (u.username || u.password) { this._toast('Credentials not allowed in URL', 'error'); return; }
+        this.endpointUrl = u.origin;
+        localStorage.setItem('telemetry_api_url', u.origin);
+      } catch (_) {
+        this._toast('Invalid URL', 'error');
+        return;
+      }
+    }
+    this._updateServerLabel();
+    this.refreshAll();
+  }
+
+  _exportCsv() {
+    const header = ['Student', 'StudentID', 'DeviceUUID', 'Version', 'VersionCode', 'DeviceModel', 'OS', 'Section', 'Layout', 'Theme', 'Goal', 'AppLock', 'Notifications', 'LastSyncOK', 'LastActive'];
+    const lines = [header.join(',')];
+    for (const r of this.filtered) {
+      lines.push([
+        r.student_name || '', r.student_id || '', r.device_id || '', r.app_version || '', r.version_code || r.app_version_code || '',
+        r.device_model || '', r.os_version || '', r.section || '', r.home_layout || '', r.theme_mode || '',
+        typeof r.attendance_goal === 'number' ? r.attendance_goal : '',
+        typeof r.app_lock_enabled === 'boolean' ? r.app_lock_enabled : '',
+        typeof r.notifications_enabled === 'boolean' ? r.notifications_enabled : '',
+        typeof r.last_sync_ok === 'boolean' ? r.last_sync_ok : '',
+        r.timestamp || r.server_received_at || '',
+      ].map(csvCell).join(','));
+    }
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `lloyd_fleet_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 500);
+  }
+
+  _downloadJson() {
+    const blob = new Blob([JSON.stringify(this.config, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'fleet_config.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 500);
+  }
+
+  _copy(val, label) {
+    navigator.clipboard?.writeText(String(val || ''))
+      .then(() => this._toast(`${label || 'Value'} copied`, 'success'))
+      .catch(() => this._toast('Clipboard unavailable', 'error'));
+  }
+
+  _timeAgo(ts) {
+    const diff = Date.now() - ts;
+    const m = Math.floor(diff / 60000);
+    if (m < 1) return 'Just now';
+    if (m < 60) return `${m}m ago`;
+    const h = Math.floor(m / 60);
+    if (h < 24) return `${h}h ago`;
+    return `${Math.floor(h / 24)}d ago`;
+  }
 }
 
+document.addEventListener('DOMContentLoaded', () => {
+  window.lloydAdmin = new LloydAdminConsole();
+});
