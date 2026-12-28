@@ -93,6 +93,9 @@ module.exports = async function handler(req, res) {
                     sanitized[key] = val;
                 }
             }
+            if (typeof sanitized.student_name === 'string' && sanitized.student_name.trim() === '') {
+                delete sanitized.student_name;
+            }
             if (sanitized.attendance_goal !== undefined) {
                 const g = Math.round(Number(sanitized.attendance_goal));
                 if (Number.isFinite(g) && g >= 0 && g <= 100) sanitized.attendance_goal = g;

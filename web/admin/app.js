@@ -748,7 +748,7 @@ class LloydAdminConsole {
       if (ver !== 'ALL' && r.app_version !== ver) return false;
       if (lay !== 'ALL' && r.home_layout !== lay) return false;
       if (q) {
-        const hay = `${r.student_name || ''} ${r.student_id || ''} ${r.device_id || ''} ${r.device_model || ''} ${r.section || ''} ${r.os_version || ''}`.toLowerCase();
+        const hay = `${this._displayName(r)} ${r.student_id || ''} ${r.device_id || ''} ${r.device_model || ''} ${r.section || ''} ${r.os_version || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       const ts = new Date(r.timestamp || r.server_received_at || 0).getTime();
@@ -798,8 +798,8 @@ class LloydAdminConsole {
         return;
       }
       tbody.innerHTML = slice.map(r => {
-        const name = String(r.student_name || 'Student').trim();
-        const initials = name.split(/\s+/).map(p => p[0] || '').join('').slice(0, 2).toUpperCase() || 'ST';
+        const name = this._displayName(r);
+        const initials = name.replace(/^Student #/, '').split(/\s+/).map(p => p[0] || '').join('').slice(0, 2).toUpperCase() || 'ST';
         const did = String(r.device_id || '').trim();
         const sid = r.student_id ? parseInt(r.student_id, 10) : null;
         const devBan = did && devBans.has(did.toLowerCase());
@@ -834,7 +834,7 @@ class LloydAdminConsole {
         return;
       }
       grid.innerHTML = slice.map(r => {
-        const name = String(r.student_name || 'Student').trim();
+        const name = this._displayName(r);
         const did = String(r.device_id || '').trim();
         const devBan = did && devBans.has(did.toLowerCase());
         const ts = new Date(r.timestamp || r.server_received_at || 0).getTime();
@@ -883,7 +883,7 @@ class LloydAdminConsole {
       ['Test ping', r.is_test ? 'Yes' : 'No'],
     ];
 
-    document.getElementById('inspTitle').textContent = r.student_name || 'Student device';
+    document.getElementById('inspTitle').textContent = this._displayName(r);
     document.getElementById('inspSub').textContent = did;
     document.getElementById('inspectorBody').innerHTML = `
       <div class="btn-row">
@@ -1400,6 +1400,14 @@ class LloydAdminConsole {
     navigator.clipboard?.writeText(String(val || ''))
       .then(() => this._toast(`${label || 'Value'} copied`, 'success'))
       .catch(() => this._toast('Clipboard unavailable', 'error'));
+  }
+
+  _displayName(r) {
+    const raw = String((r && (r.student_name || r.studentName || r.name)) || '').trim();
+    if (raw) return raw;
+    const sid = r && r.student_id ? parseInt(r.student_id, 10) : 0;
+    if (Number.isInteger(sid) && sid > 0) return `Student #${sid}`;
+    return 'Unnamed device';
   }
 
   _timeAgo(ts) {

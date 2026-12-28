@@ -595,26 +595,55 @@ async function getTelemetryRecords() {
     return list;
 }
 
+function mergeTelemetryRecord(existing, incoming, deviceId) {
+    const base = existing && typeof existing === 'object' ? existing : {};
+    const merged = { ...base };
+    for (const [key, val] of Object.entries(incoming || {})) {
+        if (val === undefined || val === null) continue;
+        // Preserve previously known identity/profile strings when a partial boot ping sends blank "".
+        if (
+            typeof val === 'string' &&
+            val.trim() === '' &&
+            (key === 'student_name' || key === 'section' || key === 'semester' || key === 'device_model' || key === 'os_version') &&
+            typeof base[key] === 'string' &&
+            base[key].trim() !== ''
+        ) {
+            continue;
+        }
+        if (
+            key === 'student_id' &&
+            (!Number(val) || Number(val) <= 0) &&
+            Number(base.student_id) > 0
+        ) {
+            continue;
+        }
+        merged[key] = val;
+    }
+    return {
+        ...merged,
+        device_id: deviceId,
+        server_received_at: new Date().toISOString(),
+    };
+}
+
 async function upsertTelemetryRecord(record) {
     if (!record || !record.device_id) {
         return { ok: false, error: 'device_id is required' };
     }
     const deviceId = String(record.device_id);
-    const payload = {
-        ...record,
-        device_id: deviceId,
-        server_received_at: new Date().toISOString(),
-    };
-    const serialized = JSON.stringify(payload);
-
     const store = getAuthoritativeStore();
     if (store !== 'local') {
-        const existsRes = await storeExec(
-            () => upstashRestExec('hexists', TELEMETRY_KEY, deviceId),
-            (redis) => redis.hExists(TELEMETRY_KEY, deviceId)
+        const existingRes = await storeExec(
+            () => upstashRestExec('hget', TELEMETRY_KEY, deviceId),
+            (redis) => redis.hGet(TELEMETRY_KEY, deviceId)
         );
-        if (!existsRes.ok) return { ok: false, error: existsRes.error };
-        if (Number(existsRes.result) === 0) {
+        if (!existingRes.ok) return { ok: false, error: existingRes.error };
+        let existing = null;
+        if (existingRes.result) {
+            try {
+                existing = typeof existingRes.result === 'string' ? JSON.parse(existingRes.result) : existingRes.result;
+            } catch (_) {}
+        } else {
             const lenRes = await storeExec(
                 () => upstashRestExec('hlen', TELEMETRY_KEY),
                 (redis) => redis.hLen(TELEMETRY_KEY)
@@ -624,6 +653,8 @@ async function upsertTelemetryRecord(record) {
                 return { ok: false, error: 'Telemetry store capacity reached' };
             }
         }
+        const payload = mergeTelemetryRecord(existing, record, deviceId);
+        const serialized = JSON.stringify(payload);
         const writeRes = await storeExec(
             () => upstashRestExec('hset', TELEMETRY_KEY, deviceId, serialized),
             (redis) => redis.hSet(TELEMETRY_KEY, deviceId, serialized)
@@ -633,9 +664,11 @@ async function upsertTelemetryRecord(record) {
     }
 
     ensureMemTelemetryLoaded();
-    if (!memTelemetry.has(deviceId) && memTelemetry.size >= MAX_TELEMETRY_RECORDS) {
+    const existing = memTelemetry.get(deviceId) || null;
+    if (!existing && memTelemetry.size >= MAX_TELEMETRY_RECORDS) {
         return { ok: false, error: 'Telemetry store capacity reached' };
     }
+    const payload = mergeTelemetryRecord(existing, record, deviceId);
     memTelemetry.set(deviceId, payload);
     try {
         fs.writeFileSync(getLocalTelemetryPath(), JSON.stringify(Array.from(memTelemetry.values()), null, 2), 'utf8');

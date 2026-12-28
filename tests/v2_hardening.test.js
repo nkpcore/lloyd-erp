@@ -580,4 +580,44 @@ describe('admin v2 telemetry & remote config contracts', () => {
             else process.env.UPSTASH_REDIS_REST_TOKEN = savedTok;
         }
     });
+
+    test('upsertTelemetryRecord preserves existing student_name and student_id across blank boot pings', async () => {
+        const os = require('node:os');
+        const fs = require('node:fs');
+        const path = require('node:path');
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lloyd-merge-'));
+        const origCwd = process.cwd();
+        process.chdir(tmpDir);
+        try {
+            const dbKey = require.resolve('../api/lib/db.js');
+            delete require.cache[dbKey];
+            const freshDb = require('../api/lib/db.js');
+
+            const r1 = await freshDb.upsertTelemetryRecord({
+                device_id: 'merge-dev-1',
+                student_id: 55501,
+                student_name: 'Sample Name',
+                section: 'A-1',
+                app_version: '2.0.1',
+            });
+            assert.equal(r1.ok, true);
+
+            const r2 = await freshDb.upsertTelemetryRecord({
+                device_id: 'merge-dev-1',
+                student_id: 0,
+                student_name: '   ',
+                section: '',
+                app_version: '2.0.1',
+                device_model: 'Pixel 8',
+            });
+            assert.equal(r2.ok, true);
+            assert.equal(r2.record.student_name, 'Sample Name');
+            assert.equal(r2.record.student_id, 55501);
+            assert.equal(r2.record.section, 'A-1');
+            assert.equal(r2.record.device_model, 'Pixel 8');
+        } finally {
+            process.chdir(origCwd);
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
 });
