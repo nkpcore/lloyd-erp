@@ -135,7 +135,7 @@ module.exports = async function handler(req, res) {
             const { banned_devices, banned_students, ...publicConfig } = config;
             void banned_devices; void banned_students;
             if (gh && gh.download_url && isValidOtaUrl(gh.download_url)) {
-                publicConfig.download_url = `${resolvePublicBaseUrl()}/api/ota/download`;
+                publicConfig.download_url = `${resolvePublicBaseUrl()}/ota/LloydAttendance-latest.apk`;
             }
             res.status(200).json(publicConfig);
             return;

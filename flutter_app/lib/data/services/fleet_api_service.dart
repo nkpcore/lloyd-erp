@@ -461,17 +461,22 @@ class FleetApiService {
     const allowedHosts = {
       'github.com',
       'objects.githubusercontent.com',
+      'objects.githubassets.com',
+      'releases.githubusercontent.com',
+      'release-assets.githubusercontent.com',
+      'github-releases.githubusercontent.com',
       'lloyd-erp-sand.vercel.app',
     };
     if (!allowedHosts.contains(host)) return false;
     if (uri.pathSegments.any((seg) => seg == '..' || seg == '.')) return false;
-    if (host == 'github.com' && !uri.path.toLowerCase().startsWith('/nkpcore/lloyd-erp/releases/download/')) {
-      return false;
+    final lowerPath = uri.path.toLowerCase();
+    if (host == 'github.com') {
+      return lowerPath.startsWith('/nkpcore/lloyd-erp/releases/download/') && lowerPath.endsWith('.apk');
     }
-    if (host == 'lloyd-erp-sand.vercel.app' && !uri.path.toLowerCase().endsWith('.apk')) {
-      return false;
+    if (host == 'lloyd-erp-sand.vercel.app') {
+      return lowerPath == '/api/ota/download' || lowerPath == '/ota/download' || lowerPath.endsWith('.apk');
     }
-    return uri.path.toLowerCase().endsWith('.apk');
+    return true;
   }
 
   /// Semver comparison honoring prerelease precedence (e.g. 2.0.0-beta.1 < 2.0.0).

@@ -24,15 +24,24 @@ async function openValidatedApkStream(initialUrl, method = 'GET') {
             err.statusCode = 403;
             throw err;
         }
-        const upstream = await fetch(currentUrl, {
-            method,
-            redirect: 'manual',
-            headers: {
-                'User-Agent': 'LloydERP-OTA-Proxy',
-                'Accept': 'application/vnd.android.package-archive, application/octet-stream;q=0.9, */*;q=0.1',
-            },
-            signal: AbortSignal.timeout(30000),
-        });
+        // Apply timeout strictly to DNS/TLS/response headers; clear before streaming the APK body
+        // so large downloads on slower connections are never aborted mid-transfer.
+        const controller = new AbortController();
+        const headerTimer = setTimeout(() => controller.abort(), 15000);
+        let upstream;
+        try {
+            upstream = await fetch(currentUrl, {
+                method,
+                redirect: 'manual',
+                headers: {
+                    'User-Agent': 'LloydERP-OTA-Proxy',
+                    'Accept': 'application/vnd.android.package-archive, application/octet-stream;q=0.9, */*;q=0.1',
+                },
+                signal: controller.signal,
+            });
+        } finally {
+            clearTimeout(headerTimer);
+        }
         if ([301, 302, 303, 307, 308].includes(upstream.status)) {
             const loc = upstream.headers.get('location');
             if (!loc) {
@@ -312,9 +321,9 @@ module.exports = async function handler(req, res) {
                 !isSelfOtaLoopUrl(ghRelease.browserDownloadUrl) &&
                 isValidOtaUrl(ghRelease.browserDownloadUrl)
             ) {
-                // Return the streaming proxy URL so legacy v1.0.x clients (which don't allowlist
-                // release-assets.githubusercontent.com) and v2.0.x clients both download seamlessly.
-                downloadUrl = `${baseUrl}/api/ota/download`;
+                // Ends with .apk so both existing v2.0.x Dart validateDownloadUrl() and native
+                // OtaUrlValidator.kt accept it, while streaming HTTP 200 without external redirects.
+                downloadUrl = `${baseUrl}/ota/LloydAttendance-latest.apk`;
                 // Never pair a live GitHub release URL with potentially stale config.sha256.
                 expectedSha256 = ghRelease.sha256 || null;
             } else if (!ghRelease && config.download_url && !isSelfOtaLoopUrl(config.download_url)) {
@@ -323,7 +332,7 @@ module.exports = async function handler(req, res) {
                     ? dl
                     : `${baseUrl}/${dl.replace(/^\/+/, '')}`;
                 if (isValidOtaUrl(resolved)) {
-                    downloadUrl = `${baseUrl}/api/ota/download`;
+                    downloadUrl = `${baseUrl}/ota/LloydAttendance-latest.apk`;
                     expectedSha256 = normalizeSha256(config?.sha256) || null;
                 }
             }

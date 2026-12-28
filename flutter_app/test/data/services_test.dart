@@ -88,7 +88,15 @@ void main() {
         isTrue,
       );
       expect(
-        FleetApiService.validateDownloadUrl('https://lloyd-erp-sand.vercel.app/downloads/app.apk'),
+        FleetApiService.validateDownloadUrl('https://lloyd-erp-sand.vercel.app/ota/LloydAttendance-latest.apk'),
+        isTrue,
+      );
+      expect(
+        FleetApiService.validateDownloadUrl('https://lloyd-erp-sand.vercel.app/api/ota/download'),
+        isTrue,
+      );
+      expect(
+        FleetApiService.validateDownloadUrl('https://release-assets.githubusercontent.com/asset/123'),
         isTrue,
       );
       expect(

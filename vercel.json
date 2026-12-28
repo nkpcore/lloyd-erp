@@ -30,6 +30,8 @@
     { "source": "/api/telemetry", "destination": "/api/telemetry" },
     { "source": "/ota/download", "destination": "/api/ota?download=latest" },
     { "source": "/api/ota/download", "destination": "/api/ota?download=latest" },
+    { "source": "/ota/LloydAttendance-latest.apk", "destination": "/api/ota?download=latest" },
+    { "source": "/api/ota/LloydAttendance-latest.apk", "destination": "/api/ota?download=latest" },
     { "source": "/ota/sha256", "destination": "/api/ota?sha256=true" },
     { "source": "/api/ota/sha256", "destination": "/api/ota?sha256=true" },
     { "source": "/ota", "destination": "/api/ota" },

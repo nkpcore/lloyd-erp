@@ -118,6 +118,7 @@ function isSelfOtaLoopUrl(rawUrl) {
     return (
         lower.includes('/api/ota') ||
         lower.includes('/ota/download') ||
+        lower.includes('/ota/lloydattendance-latest.apk') ||
         lower.includes('downloads/lloydattendance-latest.apk')
     );
 }
